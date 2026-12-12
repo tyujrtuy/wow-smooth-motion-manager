@@ -1208,7 +1208,7 @@ namespace WowRTX30Manager
             ScanAndPopulateBranches();
             RefreshAllStatus();
 
-            AddLog("WoW Smooth Motion 管理器已就绪（单文件便携版 · " + ENCORE_VERSION + "）。");
+            AddLog("WoW Smooth Motion 管理器已就绪（" + ENCORE_VERSION + "）。");
             if (string.IsNullOrEmpty(_currentClientDir))
             {
                 AddLog("未能在本机默认路径自动找到魔兽客户端，请点击上方「浏览...」选择游戏目录。");
@@ -2275,21 +2275,9 @@ namespace WowRTX30Manager
 
             // 6. 底部单行状态条
             Border bottomBar = new Border() { BorderBrush = P.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 7, 0, 0) };
-            Grid bottomGrid = new Grid();
-            bottomGrid.ColumnDefinitions.Add(new ColumnDefinition() { Width = new GridLength(1, GridUnitType.Star) });
-            bottomGrid.ColumnDefinitions.Add(new ColumnDefinition() { Width = GridLength.Auto });
-
             _txtBottomStatus = Txt("检测中...", P.Muted, 11, false);
             _txtBottomStatus.TextTrimming = TextTrimming.CharacterEllipsis;
-            Grid.SetColumn(_txtBottomStatus, 0);
-            bottomGrid.Children.Add(_txtBottomStatus);
-
-            TextBlock lblFoot = Txt("绿色单文件 · 免改驱动库 · 一键可还原", P.Dim, 10.5, false);
-            lblFoot.Margin = new Thickness(10, 0, 0, 0);
-            Grid.SetColumn(lblFoot, 1);
-            bottomGrid.Children.Add(lblFoot);
-
-            bottomBar.Child = bottomGrid;
+            bottomBar.Child = _txtBottomStatus;
             bodyStack.Children.Add(bottomBar);
 
             Content = root;

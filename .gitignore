@@ -1,0 +1,28 @@
+# Build outputs & compiled binaries
+build/
+*.exe
+*.tmp
+*.log
+*.zip
+
+# Upstream downloaded archives & extracted DLLs
+/rtx_encore_v2.7.0/
+/smoothmotion_update/
+
+# Large binary payloads (re-pack from official RTX Encore v2.7.0 release when building)
+payloads/*.dll
+payloads/*.ini
+payloads/**/*.dll
+payloads/**/*.gz
+
+# Legacy v4/v5 archives & deprecated DRS utilities
+src/archive/
+src/NvDrsManager.cs
+src/TestDrsMgr.cs
+src/TestDrsSetting.cs
+scripts/compile_v4.ps1
+scripts/compile_v5.ps1
+
+# Local personal handoff & old preview artifacts
+docs/HANDOFF.md
+docs/prism_manager_ui.png

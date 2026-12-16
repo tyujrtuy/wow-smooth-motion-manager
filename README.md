@@ -6,16 +6,18 @@
 
 ## 主要特性
 
-- **单文件便携，免装额外运行库**：基于 Windows 10 / Windows 11 内置 `.NET Framework 4.x` 构建，内嵌经 GZip 压缩并带 SHA-256 校验的 `RTX Encore v2.7.0` (`winmm.dll`) 与默认配置，解压即用，不写 Windows 注册表。
+- **单文件便携，免装额外运行库**：基于 Windows 10 / Windows 11 内置 `.NET Framework 4.x` 构建，内嵌经 GZip 压缩并带 SHA-256 校验的 `RTX Encore v2.7.0` (`winmm.dll`) 与默认配置，解压即用；常规部署不修改系统注册表（仅在双显卡设备主动点击「绑定高性能独显」时写入当前用户的 `HKCU\...\UserGpuPreferences` 偏好）。
 - **不修改 NVIDIA DRS 驱动库**：常规游戏目录无需管理员权限（仅当游戏安装在 `Program Files` 等受系统保护目录时，需右键以管理员身份运行）。
 - **多分支下拉切换**：自动扫描同级客户端目录并支持手动「浏览...」，涵盖正式服 (`_retail_`)、无限服 (`_forever_`)、怀旧服 (`_classic_`)、永久 60 (`_classic_era_`)、周年服 (`_anniversary_`) 及 PTR / Beta。
-- **前置硬件与接口校验（`CompatibilityEngine`）**：
-  - 自动解析显卡型号、NVIDIA 精确驱动版本号、目标客户端 PE 架构（拦截 32 位 / DX9 老端）及 `WTF\Config.wtf` 图形接口。
+- **前置硬件、环境自检与状态区分（`CompatibilityEngine`）**：
+  - 自动解析显卡型号（多 NVIDIA 卡按 RTX 30/20 优先级选取）、NVIDIA 精确驱动版本号、目标客户端 PE 架构（拦截 32 位 / DX9 老端）及 `WTF\Config.wtf` 图形接口。
   - 双向对齐 `WTF\Config.wtf`（`GxApi`）与 `rtx-encore.jsonc`（`smoothMotionApi`）；RTX 30 下游戏为 DX11 时可自选切 DX12（推荐）或同步保留 DX11。
+  - **v6.1.0 环境预检与 `waiting` 排查**：检测 Windows 硬件加速 GPU 调度/计划（按系统 Build 号适配指引并提供 `ms-settings:display-advancedgraphics` 直达按钮）、按当前客户端分支检测战网 `-d3d11` 启动参数、检测多卡/核显偏好并提供一键绑定高性能独显、主界面预警残留冲突 DLL 与后台叠加层进程。
+  - 区分顶部状态胶囊的「已部署 · 待进游戏验证」「已部署 · 未激活」与真正运行生效后的「已激活 · v2.7.0」，`上次运行` 附带本地时间戳。
   - 内置「禁用游戏内菜单挂钩 (`disableInGameMenu: true`)」，跳过在魔兽客户端内无效且易冲突的浮层绘制挂钩。
 - **安全可逆与便捷排查**：
   - 支持一键「暂停补帧」（重命名为 `winmm.dll.disabled`）与「卸载还原」（清除全部补帧文件、旧备份及日志目录）；卸载与暂停永不被硬件规则拦截。
-  - 支持一键「导出诊断包」，在桌面生成不含战网账号与插件存档的 `.zip` 诊断包（含脱敏图像设置、检测摘要、管理器日志及 `rtx-encore-logs`）。
+  - 支持一键「导出诊断包」，在桌面生成不含战网账号与插件存档的 `.zip` 诊断包（`00_summary.txt` 含硬件/HAGS/战网参数/显卡偏好/脱敏图像设置与冲突检查，并附管理器日志、`rtx-encore.jsonc` 及 `rtx-encore-logs`）。
 
 ---
 
@@ -36,7 +38,7 @@ RTX Encore 对 Smooth Motion 的底层驱动模块做了精确版本校验，不
 ## 快速使用
 
 1. 前往 **[Releases](https://github.com/tyujrtuy/wow-smooth-motion-manager/releases)** 下载 `WoW_RTX20-30_SmoothMotion_Manager.exe`（本地源码编译默认名 `WoW_RTX20-30_帧生成管理.exe`，二者完全同源）与同附的 `THIRD-PARTY-NOTICES.md`。
-   - `v6.0.0` SHA-256：`1E439B86722E4CA9FD523CE9303FE222657F737848268B033584A3BF7D55ABEF`
+   - `v6.1.0` SHA-256：`0DB838BEBA7E1ECD196C3EA5B7B060258B3F039C64CCF0F118E1AF7894E8C2DF`
 2. 双击运行工具（无需提前退出战网，但操作前需保证《魔兽世界》游戏进程已关闭）。
 3. 在顶部「客户端」下拉框选择目标版本，或点击「浏览...」选定任意魔兽客户端目录。
 4. 确认「显卡与驱动」显示白名单支持后，点击 **「一键开启补帧」**；首次部署后推荐在游戏内保持 **DirectX 12**，并将**前台帧数上限设为显示器刷新率的一半**（例如 144Hz 锁 72、180Hz 锁 90），为 2× 补帧留出 GPU 余量。

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -339,6 +340,409 @@ namespace WowRTX30Manager
 
             return true;
         }
+
+        public static readonly string[] CONFLICT_DLLS = new string[] {
+            "dxgi.dll", "d3d12.dll", "d3d11.dll", "version.dll", "dinput8.dll",
+            "nvapi64.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll", "OptiScaler.dll", "ReShade64.dll"
+        };
+
+        public static List<string> ScanConflictFiles(string clientDir, bool includeMetadata)
+        {
+            List<string> results = new List<string>();
+            if (string.IsNullOrEmpty(clientDir) || !Directory.Exists(clientDir)) return results;
+
+            List<string> candidateNames = new List<string>();
+            foreach (string dll in CONFLICT_DLLS)
+            {
+                if (!candidateNames.Contains(dll)) candidateNames.Add(dll);
+            }
+
+            try
+            {
+                string[] addons = Directory.GetFiles(clientDir, "DLSSG-SM86*.addon64");
+                if (addons != null)
+                {
+                    foreach (string p in addons)
+                    {
+                        string fn = Path.GetFileName(p);
+                        bool dup = false;
+                        foreach (string ex in candidateNames)
+                        {
+                            if (ex.Equals(fn, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                        }
+                        if (!dup) candidateNames.Add(fn);
+                    }
+                }
+            }
+            catch { }
+
+            foreach (string fn in candidateNames)
+            {
+                try
+                {
+                    string dp = Path.Combine(clientDir, fn);
+                    if (!File.Exists(dp)) continue;
+
+                    FileInfo fi = new FileInfo(dp);
+                    bool isSuspectedProxyDup =
+                        fi.Length > (30L * 1024L * 1024L) &&
+                        (fn.Equals("dxgi.dll", StringComparison.OrdinalIgnoreCase) ||
+                         fn.Equals("version.dll", StringComparison.OrdinalIgnoreCase) ||
+                         fn.Equals("dinput8.dll", StringComparison.OrdinalIgnoreCase));
+
+                    if (includeMetadata)
+                    {
+                        string tag = isSuspectedProxyDup ? " [疑似重复补帧副本]" : "";
+                        results.Add(string.Format("{0} ({1} B, {2:yyyy-MM-dd HH:mm:ss}){3}",
+                            fn, fi.Length, fi.LastWriteTime, tag));
+                    }
+                    else
+                    {
+                        results.Add(fn + (isSuspectedProxyDup ? " (疑似重复补帧副本)" : ""));
+                    }
+                }
+                catch { }
+            }
+            return results;
+        }
+
+        public static int GetGpuSelectionPriority(string gpuClass)
+        {
+            if (gpuClass == "rtx30") return 100;
+            if (gpuClass == "rtx20") return 90;
+            if (gpuClass == "rtx40") return 80;
+            if (gpuClass == "rtx50") return 80;
+            if (gpuClass == "rtx_other") return 70;
+            if (gpuClass == "gtx") return 30;
+            if (gpuClass == "non_rtx_nv") return 20;
+            return 0;
+        }
+
+        public static bool LooksLikeRealIntegratedGpu(string gpuName)
+        {
+            if (string.IsNullOrEmpty(gpuName)) return false;
+            if (ClassifyGpu(gpuName) != "non_nvidia") return false;
+
+            string[] virtualMarkers = new string[] {
+                "Microsoft Basic", "Virtual", "Parsec", "Indirect", "LuminonCore",
+                "IddSample", "Oray", "ToDesk", "Sunlogin", "Citrix", "VMware", "QXL"
+            };
+            foreach (string vm in virtualMarkers)
+            {
+                if (gpuName.IndexOf(vm, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            }
+
+            string[] igpuMarkers = new string[] {
+                "Intel", "UHD", "Iris", "HD Graphics", "AMD", "Radeon", "Vega"
+            };
+            foreach (string im in igpuMarkers)
+            {
+                if (gpuName.IndexOf(im, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        public static int GetWindowsBuildNumber()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("CurrentBuild") ?? key.GetValue("CurrentBuildNumber");
+                        if (val != null)
+                        {
+                            int b = 0;
+                            if (int.TryParse(val.ToString().Trim(), out b)) return b;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        public static int ReadHagsRegistryValue()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("HwSchMode");
+                        if (val != null)
+                        {
+                            return Convert.ToInt32(val);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        public static string BuildHagsActionText(int buildNumber, bool isWin10Default)
+        {
+            if (buildNumber >= 26100)
+            {
+                return "Windows 未开启「硬件加速 GPU 调度」：点右侧打开系统显示卡设置，展开顶部「高级图形设置」开启「硬件加速 GPU 调度」并重启电脑。";
+            }
+            if (buildNumber >= 22000)
+            {
+                return "Windows 未开启「硬件加速 GPU 调度/计划」：点右侧打开系统图形设置，进入「更改默认图形设置」（或展开「高级图形设置」）开启并重启电脑。";
+            }
+            string prefix = isWin10Default ? "Win10 默认未开启「硬件加速 GPU 计划」" : "Windows 未开启「硬件加速 GPU 计划」";
+            return prefix + "：点右侧打开系统图形设置，开启顶部「硬件加速 GPU 计划」并重启电脑。";
+        }
+
+        public static string EvaluateHagsStatus(int buildNumber, int hwSchMode, out string severity, out string guidance)
+        {
+            if (buildNumber > 0 && buildNumber < 19041)
+            {
+                severity = "error";
+                guidance = "当前 Windows 10 版本过旧（Build " + buildNumber + " < 19041），不支持「硬件加速 GPU 计划/调度」，Smooth Motion 无法生效，请先升级系统。";
+                return "unsupported_os";
+            }
+            if (hwSchMode == 2)
+            {
+                severity = "ok";
+                guidance = "已开启（如刚修改开关请先重启电脑）。";
+                return "enabled";
+            }
+            if (hwSchMode == 1)
+            {
+                severity = "warn";
+                guidance = BuildHagsActionText(buildNumber, false);
+                return "disabled";
+            }
+            if (buildNumber >= 19041 && buildNumber < 22000)
+            {
+                severity = "warn";
+                guidance = BuildHagsActionText(buildNumber, true);
+                return "default_off_win10";
+            }
+            severity = "default";
+            guidance = BuildHagsActionText(buildNumber, false);
+            return "default_os";
+        }
+
+        public static string MapClientDirToBnetGameKey(string clientDir)
+        {
+            if (string.IsNullOrEmpty(clientDir)) return "";
+            string leaf = Path.GetFileName(clientDir.TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(leaf)) return "";
+            string lower = leaf.ToLowerInvariant();
+            if (lower == "_retail_") return "wow";
+            if (lower == "_classic_") return "wow_classic";
+            if (lower == "_classic_era_" || lower == "_anniversary_") return "wow_classic_era";
+            if (lower == "_forever_") return "wowf";
+            if (lower == "_ptr_") return "wow_ptr";
+            if (lower == "_xptr_") return "wow_ptr_x";
+            if (lower == "_beta_") return "wow_beta";
+            if (lower == "_classic_ptr_") return "wow_classic_ptr";
+            if (lower == "_classic_beta_") return "wow_classic_beta";
+            return "";
+        }
+
+        public static string DetectBattleNetD3d11Arg(string clientDir, string customConfigPath)
+        {
+            try
+            {
+                string branchKey = MapClientDirToBnetGameKey(clientDir);
+                if (string.IsNullOrEmpty(branchKey)) return "";
+
+                string cfgPath = !string.IsNullOrEmpty(customConfigPath)
+                    ? customConfigPath
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Battle.net\Battle.net.config");
+                if (string.IsNullOrEmpty(cfgPath) || !File.Exists(cfgPath)) return "";
+
+                string json;
+                using (FileStream fs = new FileStream(cfgPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    json = sr.ReadToEnd();
+                }
+
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                if (root == null || !root.ContainsKey("Games")) return "";
+                Dictionary<string, object> games = root["Games"] as Dictionary<string, object>;
+                if (games == null || !games.ContainsKey(branchKey)) return "";
+                Dictionary<string, object> gameObj = games[branchKey] as Dictionary<string, object>;
+                if (gameObj == null || !gameObj.ContainsKey("AdditionalLaunchArguments") || gameObj["AdditionalLaunchArguments"] == null)
+                    return "";
+
+                string argsStr = gameObj["AdditionalLaunchArguments"].ToString();
+                Match m = Regex.Match(argsStr, @"(?:^|\s)(-d3d11(?:legacy)?)(?:\s|$)", RegexOptions.IgnoreCase);
+                if (m.Success) return m.Groups[1].Value;
+            }
+            catch { }
+            return "";
+        }
+
+        public static string ParseConfigWtfGxAdapter(string configWtfPath)
+        {
+            if (string.IsNullOrEmpty(configWtfPath) || !File.Exists(configWtfPath)) return "";
+            try
+            {
+                using (FileStream fs = new FileStream(configWtfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        Match m = Regex.Match(line, @"^\s*SET\s+GxAdapter\s+(?:""([^""]*)""|(\S+))", RegexOptions.IgnoreCase);
+                        if (m.Success)
+                        {
+                            string v = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                            return (v ?? "").Trim();
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static bool IsAdapterPointingToIntegratedGpu(string gxAdapterValue)
+        {
+            if (string.IsNullOrEmpty(gxAdapterValue)) return false;
+            return LooksLikeRealIntegratedGpu(gxAdapterValue);
+        }
+
+        public static string ReadWindowsGpuPreference(string exeFullPath)
+        {
+            if (string.IsNullOrEmpty(exeFullPath)) return "";
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                {
+                    if (key == null) return "";
+                    string[] names = key.GetValueNames();
+                    foreach (string n in names)
+                    {
+                        if (n.Equals(exeFullPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            object v = key.GetValue(n);
+                            return v != null ? v.ToString() : "";
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static bool IsHighPerfGpuPreference(string prefValue)
+        {
+            if (string.IsNullOrEmpty(prefValue)) return false;
+            return Regex.IsMatch(prefValue, @"(?:^|;)GpuPreference=2(?:;|$)", RegexOptions.IgnoreCase);
+        }
+
+        public static string MergeHighPerfGpuPreference(string existingValue)
+        {
+            List<string> kept = new List<string>();
+            if (!string.IsNullOrEmpty(existingValue))
+            {
+                string[] parts = existingValue.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (string part in parts)
+                {
+                    string trimmed = part.Trim();
+                    if (string.IsNullOrEmpty(trimmed)) continue;
+                    int eqIdx = trimmed.IndexOf('=');
+                    string k = eqIdx > 0 ? trimmed.Substring(0, eqIdx).Trim() : trimmed;
+                    if (!k.Equals("GpuPreference", StringComparison.OrdinalIgnoreCase))
+                    {
+                        kept.Add(trimmed);
+                    }
+                }
+            }
+            kept.Add("GpuPreference=2");
+            return string.Join(";", kept.ToArray()) + ";";
+        }
+
+        public static bool WriteWindowsHighPerfGpuPreference(string exeFullPath, out string errMsg)
+        {
+            errMsg = "";
+            if (string.IsNullOrEmpty(exeFullPath))
+            {
+                errMsg = "客户端路径为空";
+                return false;
+            }
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                {
+                    if (key == null)
+                    {
+                        errMsg = "无法打开 UserGpuPreferences 注册表项";
+                        return false;
+                    }
+                    string targetName = exeFullPath;
+                    string existingVal = "";
+                    string[] names = key.GetValueNames();
+                    foreach (string n in names)
+                    {
+                        if (n.Equals(exeFullPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            targetName = n;
+                            object v = key.GetValue(n);
+                            existingVal = v != null ? v.ToString() : "";
+                            break;
+                        }
+                    }
+                    string merged = MergeHighPerfGpuPreference(existingVal);
+                    key.SetValue(targetName, merged, RegistryValueKind.String);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+                return false;
+            }
+        }
+
+        public static List<string> DetectRunningOverlayProcesses()
+        {
+            List<string> found = new List<string>();
+            try
+            {
+                Process[] procs = Process.GetProcesses();
+                if (procs == null) return found;
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        string pn = p.ProcessName ?? "";
+                        string label = null;
+                        if (pn.Equals("RTSS", StringComparison.OrdinalIgnoreCase) ||
+                            pn.Equals("RTSSHooksLoader64", StringComparison.OrdinalIgnoreCase))
+                            label = "RTSS (微星小飞机统计)";
+                        else if (pn.Equals("Overwolf", StringComparison.OrdinalIgnoreCase) ||
+                                 pn.Equals("OverwolfBrowser", StringComparison.OrdinalIgnoreCase))
+                            label = "Overwolf";
+                        else if (pn.Equals("SpecialK", StringComparison.OrdinalIgnoreCase) ||
+                                 pn.Equals("SKIF", StringComparison.OrdinalIgnoreCase))
+                            label = "SpecialK";
+
+                        if (label != null && !found.Contains(label))
+                        {
+                            found.Add(label);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch { }
+            return found;
+        }
     }
 
     // ==========================================
@@ -455,11 +859,6 @@ namespace WowRTX30Manager
     // ==========================================
     public static class DiagnosticExporter
     {
-        private static readonly string[] CONFLICT_DLLS = new string[] {
-            "dxgi.dll", "d3d12.dll", "d3d11.dll", "version.dll", "dinput8.dll",
-            "nvngx_dlss.dll", "nvngx_dlssg.dll", "OptiScaler.dll", "ReShade64.dll"
-        };
-
         private static readonly string[] WOW_PROCESS_NAMES = new string[] {
             "Wow", "WowClassic", "WowT", "WowB", "WowClassicT", "WowClassicB"
         };
@@ -821,7 +1220,7 @@ namespace WowRTX30Manager
             sb.AppendLine("[Meta]");
             sb.AppendLine(string.Format("ExportTimeLocal: {0:yyyy-MM-dd HH:mm:ss zzz}", DateTime.Now));
             sb.AppendLine(string.Format("ExportTimeUtc: {0:yyyy-MM-dd HH:mm:ss}Z", DateTime.UtcNow));
-            sb.AppendLine("ManagerTarget: v6 Single-File | " + (encoreVersion ?? ""));
+            sb.AppendLine("ManagerTarget: v6.1.0 Single-File | " + (encoreVersion ?? ""));
             sb.AppendLine("ManagerExePath: " + exeLoc);
             sb.AppendLine("IsAdministrator: " + IsRunningAsAdmin());
             sb.AppendLine();
@@ -865,8 +1264,12 @@ namespace WowRTX30Manager
                     string status = mo["Status"] != null ? mo["Status"].ToString().Trim() : "";
                     string compat = mo["AdapterCompatibility"] != null ? mo["AdapterCompatibility"].ToString().Trim() : "";
                     string pnp = mo["PNPDeviceID"] != null ? mo["PNPDeviceID"].ToString().Trim() : "";
-                    sb.AppendLine(string.Format("GPU#{0}: Name={1} | DriverVersion={2} (short={3}) | Status={4} | Vendor={5} | PNP={6}",
-                        idx, name, drv, CompatibilityEngine.ParseNvidiaDriverShortVersion(drv), status, compat, pnp));
+                    string itemCls = CompatibilityEngine.ClassifyGpu(name);
+                    string drvDisp = (itemCls != "non_nvidia")
+                        ? string.Format("{0} (short={1})", drv, CompatibilityEngine.ParseNvidiaDriverShortVersion(drv))
+                        : drv;
+                    sb.AppendLine(string.Format("GPU#{0}: Name={1} | DriverVersion={2} | Status={3} | Vendor={4} | PNP={5}",
+                        idx, name, drvDisp, status, compat, pnp));
                 }
                 if (idx == 0) sb.AppendLine("(no Win32_VideoController entries)");
             }
@@ -898,6 +1301,25 @@ namespace WowRTX30Manager
             sb.AppendLine("JsoncSmoothMotionEnabled: " + jsoncEnabled);
             sb.AppendLine("JsoncSmoothMotionApi: " + (string.IsNullOrEmpty(jsoncApi) ? "(missing)" : jsoncApi));
             sb.AppendLine("ApiEvaluation: [" + apiSeverity + "] " + apiEval);
+            sb.AppendLine();
+
+            sb.AppendLine("[Environment Preflight (v6.1)]");
+            int winBuild = CompatibilityEngine.GetWindowsBuildNumber();
+            int hagsRaw = CompatibilityEngine.ReadHagsRegistryValue();
+            string hagsSev, hagsGuide;
+            string hagsEval = CompatibilityEngine.EvaluateHagsStatus(winBuild, hagsRaw, out hagsSev, out hagsGuide);
+            string bnetKey = CompatibilityEngine.MapClientDirToBnetGameKey(clientDir);
+            string bnetD3d11 = CompatibilityEngine.DetectBattleNetD3d11Arg(clientDir, null);
+            string wtfAdapter = CompatibilityEngine.ParseConfigWtfGxAdapter(wtfPath);
+            string gpuPref = CompatibilityEngine.ReadWindowsGpuPreference(fullExePath);
+            List<string> overlayProcs = CompatibilityEngine.DetectRunningOverlayProcesses();
+            sb.AppendLine("WindowsBuildNumber: " + (winBuild > 0 ? winBuild.ToString() : "(unknown)"));
+            sb.AppendLine(string.Format("HagsStatus: {0} (HwSchMode={1})", hagsEval, hagsRaw));
+            sb.AppendLine("BattleNetBranchKey: " + (string.IsNullOrEmpty(bnetKey) ? "(unmapped)" : bnetKey));
+            sb.AppendLine("BattleNetD3d11Arg: " + (string.IsNullOrEmpty(bnetD3d11) ? "(none)" : bnetD3d11));
+            sb.AppendLine("ConfigWtfGxAdapter: " + (string.IsNullOrEmpty(wtfAdapter) ? "(auto/unset)" : wtfAdapter));
+            sb.AppendLine("WindowsGpuPreference: " + (string.IsNullOrEmpty(gpuPref) ? "(unset)" : gpuPref));
+            sb.AppendLine("RunningOverlayProcesses: " + (overlayProcs.Count > 0 ? string.Join(", ", overlayProcs.ToArray()) : "(none)"));
             sb.AppendLine();
 
             sb.AppendLine("[WoW Paths & Branches]");
@@ -955,16 +1377,7 @@ namespace WowRTX30Manager
                     }
                 }
 
-                List<string> foundConflicts = new List<string>();
-                foreach (string dll in CONFLICT_DLLS)
-                {
-                    string dp = Path.Combine(clientDir, dll);
-                    if (File.Exists(dp))
-                    {
-                        FileInfo fi = new FileInfo(dp);
-                        foundConflicts.Add(string.Format("{0} ({1} B, {2:yyyy-MM-dd HH:mm:ss})", dll, fi.Length, fi.LastWriteTime));
-                    }
-                }
+                List<string> foundConflicts = CompatibilityEngine.ScanConflictFiles(clientDir, true);
                 sb.AppendLine("PotentialConflictDLLs: " + (foundConflicts.Count > 0 ? string.Join("; ", foundConflicts.ToArray()) : "(none)"));
 
                 sb.AppendLine("-- Client Root Top-Level Listing --");
@@ -1152,6 +1565,18 @@ namespace WowRTX30Manager
         private string _gpuClass = "unknown";
         private string _driverShortVer = "";
         private bool _driverSupported = false;
+        private bool _hasIntegratedGpu = false;
+        private int _winBuildNum = 0;
+        private int _hagsRawMode = -1;
+        private string _hagsState = "";
+        private string _hagsSeverity = "ok";
+        private string _hagsGuidance = "";
+
+        // 上次运行会话状态缓存
+        private string _lastSessionState = "";
+        private string _lastSessionDrv = "";
+        private string _lastSessionExe = "";
+        private string _lastSessionTimeLabel = "";
 
         // 配置状态
         private bool _loadedSmoothMotionEnabled = true;
@@ -1177,6 +1602,8 @@ namespace WowRTX30Manager
         private TextBlock _valGpuDriver;
         private Border _alertBanner;
         private TextBlock _txtAlertBanner;
+        private Button _btnBannerAction;
+        private string _bannerActionKind = "";
         private TextBlock _valProxy;
         private TextBlock _valGxApi;
         private TextBlock _valSessionStatus;
@@ -1220,7 +1647,7 @@ namespace WowRTX30Manager
 
             _timerProcess = new DispatcherTimer();
             _timerProcess.Interval = TimeSpan.FromSeconds(3);
-            _timerProcess.Tick += delegate { RefreshSessionStatusOnly(); };
+            _timerProcess.Tick += delegate { RefreshSessionStatusOnly(true); };
             _timerProcess.Start();
         }
 
@@ -1648,7 +2075,18 @@ namespace WowRTX30Manager
                             ms.Write(buf, 0, read);
                         }
                         ms.Position = 0;
-                        return BitmapFrame.Create(ms, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                        IconBitmapDecoder decoder = new IconBitmapDecoder(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                        BitmapFrame bestFrame = null;
+                        for (int i = 0; i < decoder.Frames.Count; i++)
+                        {
+                            BitmapFrame f = decoder.Frames[i];
+                            if (bestFrame == null || f.PixelWidth > bestFrame.PixelWidth)
+                            {
+                                bestFrame = f;
+                            }
+                        }
+                        if (bestFrame != null && bestFrame.CanFreeze) bestFrame.Freeze();
+                        return bestFrame;
                     }
                 }
             }
@@ -1900,6 +2338,7 @@ namespace WowRTX30Manager
             Border bar = new Border();
             bar.Background = P.Panel;
             bar.Height = 40;
+            bar.ClipToBounds = true;
             bar.BorderBrush = P.BorderBlack;
             bar.BorderThickness = new Thickness(0, 0, 0, 1);
             bar.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
@@ -1912,13 +2351,41 @@ namespace WowRTX30Manager
 
             if (appIcon != null)
             {
+                Grid logoHost = new Grid();
+                logoHost.Width = 20;
+                logoHost.Height = 20;
+                logoHost.Margin = new Thickness(0, 0, 8, 0);
+                logoHost.VerticalAlignment = VerticalAlignment.Center;
+                logoHost.ClipToBounds = false;
+
+                Image softAura = new Image();
+                softAura.Width = 20;
+                softAura.Height = 20;
+                softAura.Source = appIcon;
+                softAura.Opacity = 0.86;
+                softAura.IsHitTestVisible = false;
+                RenderOptions.SetBitmapScalingMode(softAura, BitmapScalingMode.HighQuality);
+                softAura.Effect = new BlurEffect() { Radius = 7.2, RenderingBias = RenderingBias.Quality };
+                logoHost.Children.Add(softAura);
+
+                Image tightAura = new Image();
+                tightAura.Width = 20;
+                tightAura.Height = 20;
+                tightAura.Source = appIcon;
+                tightAura.Opacity = 0.96;
+                tightAura.IsHitTestVisible = false;
+                RenderOptions.SetBitmapScalingMode(tightAura, BitmapScalingMode.HighQuality);
+                tightAura.Effect = new BlurEffect() { Radius = 2.8, RenderingBias = RenderingBias.Quality };
+                logoHost.Children.Add(tightAura);
+
                 Image logoImg = new Image();
                 logoImg.Source = appIcon;
-                logoImg.Width = 17;
-                logoImg.Height = 17;
-                logoImg.Margin = new Thickness(0, 0, 8, 0);
-                logoImg.Effect = new DropShadowEffect() { Color = ((SolidColorBrush)P.Accent).Color, BlurRadius = 8, ShadowDepth = 0, Opacity = 0.9 };
-                titlePanel.Children.Add(logoImg);
+                logoImg.Width = 20;
+                logoImg.Height = 20;
+                RenderOptions.SetBitmapScalingMode(logoImg, BitmapScalingMode.HighQuality);
+                logoHost.Children.Add(logoImg);
+
+                titlePanel.Children.Add(logoHost);
             }
 
             titlePanel.Children.Add(Txt("WoW Smooth Motion 管理器", P.Ink, 12.5, true));
@@ -2088,9 +2555,27 @@ namespace WowRTX30Manager
             _alertBanner.Margin = new Thickness(0, 6, 0, 4);
             _alertBanner.Visibility = Visibility.Collapsed;
 
+            Grid bannerGrid = new Grid();
+            bannerGrid.ColumnDefinitions.Add(new ColumnDefinition() { Width = new GridLength(1, GridUnitType.Star) });
+            bannerGrid.ColumnDefinitions.Add(new ColumnDefinition() { Width = GridLength.Auto });
+
             _txtAlertBanner = Txt("", P.AccentGold, 11.5, false);
             _txtAlertBanner.TextWrapping = TextWrapping.Wrap;
-            _alertBanner.Child = _txtAlertBanner;
+            _txtAlertBanner.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(_txtAlertBanner, 0);
+            bannerGrid.Children.Add(_txtAlertBanner);
+
+            _btnBannerAction = PrismButton("", P.BtnSecBg, P.AccentGold, P.AccentCyan, P.Ink, 24, true);
+            _btnBannerAction.Margin = new Thickness(10, 0, 0, 0);
+            _btnBannerAction.Padding = new Thickness(10, 0, 10, 0);
+            _btnBannerAction.FontSize = 11;
+            _btnBannerAction.VerticalAlignment = VerticalAlignment.Center;
+            _btnBannerAction.Visibility = Visibility.Collapsed;
+            _btnBannerAction.Click += delegate { HandleBannerActionClick(); };
+            Grid.SetColumn(_btnBannerAction, 1);
+            bannerGrid.Children.Add(_btnBannerAction);
+
+            _alertBanner.Child = bannerGrid;
             cardStack.Children.Add(_alertBanner);
 
             _valProxy = Txt("检测中...", P.Muted, 11.5, true);
@@ -2602,11 +3087,18 @@ namespace WowRTX30Manager
             _gpuClass = "unknown";
             _driverShortVer = "";
             _driverSupported = false;
+            _hasIntegratedGpu = false;
+
+            _winBuildNum = CompatibilityEngine.GetWindowsBuildNumber();
+            _hagsRawMode = CompatibilityEngine.ReadHagsRegistryValue();
+            _hagsState = CompatibilityEngine.EvaluateHagsStatus(_winBuildNum, _hagsRawMode, out _hagsSeverity, out _hagsGuidance);
 
             try
             {
                 string foundNvName = "";
                 string foundNvRawDrv = "";
+                string foundNvClass = "unknown";
+                int bestNvPriority = -1;
                 string anyGpuName = "";
 
                 ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT Name, DriverVersion FROM Win32_VideoController");
@@ -2616,13 +3108,22 @@ namespace WowRTX30Manager
                     string drv = mo["DriverVersion"] != null ? mo["DriverVersion"].ToString().Trim() : "";
                     if (string.IsNullOrEmpty(anyGpuName) && !string.IsNullOrEmpty(name)) anyGpuName = name;
 
+                    if (CompatibilityEngine.LooksLikeRealIntegratedGpu(name))
+                    {
+                        _hasIntegratedGpu = true;
+                    }
+
                     string cls = CompatibilityEngine.ClassifyGpu(name);
                     if (cls != "non_nvidia")
                     {
-                        foundNvName = name;
-                        foundNvRawDrv = drv;
-                        _gpuClass = cls;
-                        break;
+                        int prio = CompatibilityEngine.GetGpuSelectionPriority(cls);
+                        if (prio > bestNvPriority)
+                        {
+                            bestNvPriority = prio;
+                            foundNvName = name;
+                            foundNvRawDrv = drv;
+                            foundNvClass = cls;
+                        }
                     }
                 }
 
@@ -2635,11 +3136,12 @@ namespace WowRTX30Manager
                 }
 
                 _gpuName = foundNvName;
+                _gpuClass = foundNvClass;
                 _driverShortVer = CompatibilityEngine.ParseNvidiaDriverShortVersion(foundNvRawDrv);
                 _driverSupported = CompatibilityEngine.IsDriverSupported(_gpuClass, _driverShortVer);
 
-                AddLog(string.Format("硬件检测: {0} ({1}) | 驱动: {2} | 白名单: {3}",
-                    _gpuName, _gpuClass, string.IsNullOrEmpty(_driverShortVer) ? "未知" : _driverShortVer, _driverSupported));
+                AddLog(string.Format("硬件检测: {0} ({1}) | 驱动: {2} | 白名单: {3} | HAGS: {4} (Build {5})",
+                    _gpuName, _gpuClass, string.IsNullOrEmpty(_driverShortVer) ? "未知" : _driverShortVer, _driverSupported, _hagsState, _winBuildNum));
             }
             catch (Exception ex)
             {
@@ -2695,12 +3197,22 @@ namespace WowRTX30Manager
             }
         }
 
-        private void RefreshSessionStatusOnly()
+        private void RefreshSessionStatusOnly(bool triggerFullRefresh)
         {
+            string prevState = _lastSessionState ?? "";
+            _lastSessionState = "";
+            _lastSessionDrv = "";
+            _lastSessionExe = "";
+            _lastSessionTimeLabel = "";
+
             if (string.IsNullOrEmpty(_encoreStatusJsonPath) || !File.Exists(_encoreStatusJsonPath))
             {
                 _valSessionStatus.Text = "尚未运行（进游戏后自动生成）";
                 _valSessionStatus.Foreground = P.Muted;
+                if (triggerFullRefresh && !string.IsNullOrEmpty(prevState))
+                {
+                    RefreshAllStatus();
+                }
                 return;
             }
 
@@ -2730,20 +3242,67 @@ namespace WowRTX30Manager
                                 exe = proc["executable"].ToString();
                         }
 
-                        if (state.Equals("active", StringComparison.OrdinalIgnoreCase))
+                        string timeLabel = "";
+                        if (root.ContainsKey("updatedAt") && root["updatedAt"] != null)
                         {
-                            _valSessionStatus.Text = string.Format("✓ 已激活 active ({0}, 驱动 {1})", string.IsNullOrEmpty(exe) ? "WoW" : exe, drv);
+                            DateTime dtUtc;
+                            if (DateTime.TryParse(root["updatedAt"].ToString(), CultureInfo.InvariantCulture,
+                                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out dtUtc))
+                            {
+                                timeLabel = dtUtc.ToLocalTime().ToString("MM-dd HH:mm");
+                            }
+                        }
+                        if (string.IsNullOrEmpty(timeLabel))
+                        {
+                            try { timeLabel = File.GetLastWriteTime(_encoreStatusJsonPath).ToString("MM-dd HH:mm"); } catch { }
+                        }
+
+                        _lastSessionState = state.Trim().ToLowerInvariant();
+                        _lastSessionDrv = drv;
+                        _lastSessionExe = exe;
+                        _lastSessionTimeLabel = timeLabel;
+
+                        string timeSuffix = string.IsNullOrEmpty(timeLabel) ? "" : (" · " + timeLabel);
+
+                        if (_lastSessionState == "active")
+                        {
+                            _valSessionStatus.Text = string.Format("✓ 已激活 active ({0}, 驱动 {1}{2})",
+                                string.IsNullOrEmpty(exe) ? "WoW" : exe, string.IsNullOrEmpty(drv) ? "未知" : drv, timeSuffix);
                             _valSessionStatus.Foreground = P.AccentGreen;
                         }
-                        else if (state.Equals("off", StringComparison.OrdinalIgnoreCase))
+                        else if (_lastSessionState == "waiting")
                         {
-                            _valSessionStatus.Text = "⚠ 已加载但未激活 (off，请核对图形接口或重启游戏)";
+                            _valSessionStatus.Text = string.Format("⚠ 未激活 waiting (驱动 {0}{1} — 补丁已加载但驱动未启动补帧)",
+                                string.IsNullOrEmpty(drv) ? "未知" : drv, timeSuffix);
+                            _valSessionStatus.Foreground = P.AccentGold;
+                        }
+                        else if (_lastSessionState == "wrong-api")
+                        {
+                            _valSessionStatus.Text = string.Format("✕ 接口不匹配 wrong-api ({0} — 请核对游戏内是否为 DX12)",
+                                string.IsNullOrEmpty(timeLabel) ? "最近" : timeLabel);
+                            _valSessionStatus.Foreground = P.AccentRed;
+                        }
+                        else if (_lastSessionState == "driver-not-inspected")
+                        {
+                            _valSessionStatus.Text = string.Format("✕ 驱动未通过校验 ({0} — 请核对精确驱动白名单)",
+                                string.IsNullOrEmpty(timeLabel) ? "最近" : timeLabel);
+                            _valSessionStatus.Foreground = P.AccentRed;
+                        }
+                        else if (_lastSessionState == "off")
+                        {
+                            _valSessionStatus.Text = string.Format("⚠ 已加载但未激活 off ({0} — 请核对配置或重启游戏)",
+                                string.IsNullOrEmpty(timeLabel) ? "最近" : timeLabel);
                             _valSessionStatus.Foreground = P.AccentGold;
                         }
                         else
                         {
-                            _valSessionStatus.Text = state + (string.IsNullOrEmpty(drv) ? "" : " (驱动 " + drv + ")");
+                            _valSessionStatus.Text = state + (string.IsNullOrEmpty(drv) ? "" : (" (驱动 " + drv + timeSuffix + ")"));
                             _valSessionStatus.Foreground = P.AccentGold;
+                        }
+
+                        if (triggerFullRefresh && !prevState.Equals(_lastSessionState, StringComparison.OrdinalIgnoreCase))
+                        {
+                            RefreshAllStatus();
                         }
                         return;
                     }
@@ -2766,9 +3325,16 @@ namespace WowRTX30Manager
 
         private void ShowAlertBanner(string type, string text)
         {
+            ShowAlertBanner(type, text, null, "");
+        }
+
+        private void ShowAlertBanner(string type, string text, string actionLabel, string actionKind)
+        {
             if (string.IsNullOrEmpty(text))
             {
                 _alertBanner.Visibility = Visibility.Collapsed;
+                _btnBannerAction.Visibility = Visibility.Collapsed;
+                _bannerActionKind = "";
                 return;
             }
 
@@ -2777,22 +3343,112 @@ namespace WowRTX30Manager
                 _alertBanner.Background = P.Make("#3A1414");
                 _alertBanner.BorderBrush = P.Make("#6E2424");
                 _txtAlertBanner.Foreground = P.Make("#E6A0A0");
+                _btnBannerAction.BorderBrush = P.AccentRed;
             }
             else if (type == "info")
             {
                 _alertBanner.Background = P.Make("#0E2436");
                 _alertBanner.BorderBrush = P.Make("#1785D1");
                 _txtAlertBanner.Foreground = P.AccentCyan;
+                _btnBannerAction.BorderBrush = P.Accent;
             }
             else
             {
                 _alertBanner.Background = P.Make("#282312");
                 _alertBanner.BorderBrush = P.Make("#5C4E1B");
                 _txtAlertBanner.Foreground = P.AccentGold;
+                _btnBannerAction.BorderBrush = P.AccentGold;
             }
 
             _txtAlertBanner.Text = text;
+            if (!string.IsNullOrEmpty(actionLabel) && !string.IsNullOrEmpty(actionKind))
+            {
+                _btnBannerAction.Content = actionLabel;
+                _bannerActionKind = actionKind;
+                _btnBannerAction.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _btnBannerAction.Visibility = Visibility.Collapsed;
+                _bannerActionKind = "";
+            }
             _alertBanner.Visibility = Visibility.Visible;
+        }
+
+        private void RemoveIntegratedGxAdapterFromConfigWtf(string wtfPath, string curAdapter)
+        {
+            if (string.IsNullOrEmpty(wtfPath) || !File.Exists(wtfPath)) return;
+            try
+            {
+                string[] lines = File.ReadAllLines(wtfPath, Encoding.UTF8);
+                List<string> kept = new List<string>();
+                bool removed = false;
+                foreach (string line in lines)
+                {
+                    if (Regex.IsMatch(line, @"^\s*SET\s+GxAdapter\b", RegexOptions.IgnoreCase))
+                    {
+                        removed = true;
+                        continue;
+                    }
+                    kept.Add(line);
+                }
+                if (removed)
+                {
+                    File.WriteAllLines(wtfPath, kept.ToArray(), new UTF8Encoding(false));
+                    AddLog("已移除 Config.wtf 中指向核显的 GxAdapter（" + curAdapter + "），使游戏优先使用高性能显卡。");
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                AddLog("【权限不足】移除 Config.wtf 中核显 GxAdapter 被拒绝，请在游戏内「选项 → 图形 → 图形卡」手动选为 NVIDIA RTX 显卡。");
+            }
+            catch (Exception ex)
+            {
+                AddLog("清理 Config.wtf GxAdapter 异常: " + ex.Message);
+            }
+        }
+
+        private void HandleBannerActionClick()
+        {
+            if (_bannerActionKind == "open_hags")
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo("ms-settings:display-advancedgraphics") { UseShellExecute = true });
+                    AddLog("已打开 Windows 显示卡设置，请开启「硬件加速 GPU 调度/计划」并重启电脑。");
+                }
+                catch (Exception ex)
+                {
+                    AddLog("打开系统显示卡设置失败: " + ex.Message);
+                    MessageBox.Show(
+                        "未能自动调起系统设置。\n\n请按 Win + I 打开系统设置，顶部直接搜索「硬件加速」，在结果中打开「硬件加速 GPU 调度 / 计划」并重启电脑。",
+                        "手动开启指引", MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+            }
+            else if (_bannerActionKind == "bind_high_perf_gpu")
+            {
+                if (string.IsNullOrEmpty(_currentClientDir) || !Directory.Exists(_currentClientDir))
+                {
+                    MessageBox.Show("请先选择有效的魔兽世界客户端目录。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                string exeFull = Path.Combine(_currentClientDir, _currentExeName);
+                string errMsg;
+                if (!CompatibilityEngine.WriteWindowsHighPerfGpuPreference(exeFull, out errMsg))
+                {
+                    AddLog("【错误】写入 Windows 高性能显卡偏好失败: " + errMsg);
+                    MessageBox.Show("写入 Windows 高性能显卡偏好失败：\n" + errMsg, "绑定失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                string wtfPath = Path.Combine(_currentClientDir, @"WTF\Config.wtf");
+                string curAdapter = CompatibilityEngine.ParseConfigWtfGxAdapter(wtfPath);
+                if (CompatibilityEngine.IsAdapterPointingToIntegratedGpu(curAdapter))
+                {
+                    RemoveIntegratedGxAdapterFromConfigWtf(wtfPath, curAdapter);
+                }
+                AddLog("已为当前客户端绑定 Windows 高性能显卡（GpuPreference=2），请重启游戏生效。");
+                RefreshAllStatus();
+            }
         }
 
         private void SetBottomStatus(string text, Brush color)
@@ -2884,7 +3540,7 @@ namespace WowRTX30Manager
             }
 
             // 2. 运行会话与目录基础检查
-            RefreshSessionStatusOnly();
+            RefreshSessionStatusOnly(false);
 
             if (string.IsNullOrEmpty(_currentClientDir) || !Directory.Exists(_currentClientDir))
             {
@@ -2932,11 +3588,18 @@ namespace WowRTX30Manager
             else if (apiSeverity == "warn") _valGxApi.Foreground = P.AccentGold;
             else _valGxApi.Foreground = P.AccentGreen;
 
-            // 3. 硬拦截资格评估 & 顶部警示条
+            // 3. 硬拦截资格评估 & 顶部警示条（含 v6.1 环境预检与 waiting 精准排错）
             string blockCode, blockTitle, blockMessage;
             bool canDeploy = CompatibilityEngine.CanDeploy(
                 _gpuClass, _driverShortVer, _driverSupported, _currentExeArch,
                 out blockCode, out blockTitle, out blockMessage);
+
+            string bnetD3d11Arg = CompatibilityEngine.DetectBattleNetD3d11Arg(_currentClientDir, null);
+            List<string> conflictFiles = CompatibilityEngine.ScanConflictFiles(_currentClientDir, false);
+            string gxAdapter = CompatibilityEngine.ParseConfigWtfGxAdapter(wtfPath);
+            string exeFullPath = Path.Combine(_currentClientDir, _currentExeName);
+            string gpuPrefVal = CompatibilityEngine.ReadWindowsGpuPreference(exeFullPath);
+            bool isHighPerfPref = CompatibilityEngine.IsHighPerfGpuPreference(gpuPrefVal);
 
             if (!canDeploy)
             {
@@ -2947,9 +3610,58 @@ namespace WowRTX30Manager
                 else
                     ShowAlertBanner("warn", "硬拦截：" + blockMessage.Replace("\n\n", " ").Replace("\n", " "));
             }
+            else if (_hagsState == "unsupported_os")
+            {
+                ShowAlertBanner("error", _hagsGuidance);
+            }
+            else if (_hagsState == "disabled" || _hagsState == "default_off_win10")
+            {
+                ShowAlertBanner("warn", _hagsGuidance, "打开显示卡设置", "open_hags");
+            }
+            else if (!string.IsNullOrEmpty(bnetD3d11Arg))
+            {
+                ShowAlertBanner("warn", "检测到战网启动参数包含 " + bnetD3d11Arg + "，会强制覆盖 DX12 设置导致补帧失效。请到战网「游戏设置 → 额外命令行参数」中删除后重启游戏。");
+            }
             else if (apiSeverity == "warn" && winmmExists)
             {
                 ShowAlertBanner("warn", apiEvalText + "。点下方「修复接口并启用」可同步处理。");
+            }
+            else if (conflictFiles.Count > 0)
+            {
+                ShowAlertBanner("warn", "检测到魔兽目录存在可能冲突的第三方 DLL：" + string.Join("、", conflictFiles.ToArray()) + "。如补帧未生效，建议先备份移出后重启游戏。");
+            }
+            else if (winmmExists && _lastSessionState == "waiting")
+            {
+                List<string> overlays = CompatibilityEngine.DetectRunningOverlayProcesses();
+                if (_hasIntegratedGpu && (CompatibilityEngine.IsAdapterPointingToIntegratedGpu(gxAdapter) || !isHighPerfPref))
+                {
+                    ShowAlertBanner("warn",
+                        "上次运行卡在 waiting：检测到核显与独显共存且未锁定高性能显卡，可先绑定高性能独显并在游戏内确认图形卡选为 NVIDIA RTX，再重启游戏。",
+                        "绑定高性能独显", "bind_high_perf_gpu");
+                }
+                else if (_hagsState == "default_os")
+                {
+                    ShowAlertBanner("warn",
+                        "上次运行卡在 waiting：请确认 Windows「硬件加速 GPU 调度/计划」已开启并重启过电脑，且已进入角色 3D 画面。",
+                        "打开显示卡设置", "open_hags");
+                }
+                else if (overlays.Count > 0)
+                {
+                    ShowAlertBanner("warn",
+                        "上次运行卡在 waiting：检测到后台叠加层（" + string.Join("、", overlays.ToArray()) + "），建议临时关闭后重启游戏；如刚开启硬件加速 GPU 调度，请先重启电脑。");
+                }
+                else
+                {
+                    ShowAlertBanner("warn",
+                        "上次运行卡在 waiting：如刚修改「硬件加速 GPU 调度/计划」请先重启电脑；确认进到角色 3D 画面且游戏内为 DirectX 12 + NVIDIA 独显。",
+                        "打开显示卡设置", "open_hags");
+                }
+            }
+            else if (_hasIntegratedGpu && CompatibilityEngine.IsAdapterPointingToIntegratedGpu(gxAdapter))
+            {
+                ShowAlertBanner("warn",
+                    "检测到 Config.wtf 当前图形卡指向核显（" + gxAdapter + "），会导致 Smooth Motion 无法启动，建议绑定高性能独显。",
+                    "绑定高性能独显", "bind_high_perf_gpu");
             }
             else if (_gpuClass == "rtx20")
             {
@@ -3021,9 +3733,26 @@ namespace WowRTX30Manager
                     }
                     else
                     {
-                        SetBadge("#102416", "#1B5C2A", P.AccentGreen, "已启用 · v2.7.0");
-                        _valProxy.Text = string.Format("已启用 RTX Encore v2.7.0 ({0:F1} MB · {1})", winmmInfo.Length / (1024.0 * 1024.0), archBadge);
-                        _valProxy.Foreground = P.AccentGreen;
+                        if (_lastSessionState == "active")
+                        {
+                            SetBadge("#102416", "#1B5C2A", P.AccentGreen, "已激活 · v2.7.0");
+                            _valProxy.Text = string.Format("已部署 RTX Encore v2.7.0 ({0:F1} MB · {1})", winmmInfo.Length / (1024.0 * 1024.0), archBadge);
+                            _valProxy.Foreground = P.AccentGreen;
+                        }
+                        else if (_lastSessionState == "waiting" || _lastSessionState == "off" ||
+                                 _lastSessionState == "wrong-api" || _lastSessionState == "failed" ||
+                                 _lastSessionState == "driver-not-inspected")
+                        {
+                            SetBadge("#282312", "#5C4E1B", P.AccentGold, "已部署 · 未激活");
+                            _valProxy.Text = string.Format("已部署 RTX Encore v2.7.0 ({0:F1} MB · {1} · 未激活)", winmmInfo.Length / (1024.0 * 1024.0), archBadge);
+                            _valProxy.Foreground = P.AccentGold;
+                        }
+                        else
+                        {
+                            SetBadge("#0E2436", "#1785D1", P.AccentCyan, "已部署 · 待进游戏验证");
+                            _valProxy.Text = string.Format("已部署 RTX Encore v2.7.0 ({0:F1} MB · {1})", winmmInfo.Length / (1024.0 * 1024.0), archBadge);
+                            _valProxy.Foreground = P.AccentGreen;
+                        }
                     }
 
                     _primaryMode = "pause";

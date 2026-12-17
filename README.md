@@ -27,6 +27,17 @@
 
 ---
 
+## 各版本下载量（GitHub + 蓝奏云双渠道动态统计）
+
+| 版本 | 全渠道下载量（GitHub · 蓝奏云） |
+| :--- | :--- |
+| **v6.2.1** | ![v6.2.1 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.2.1.json%3Fcb%3D20261217&cacheSeconds=1800) |
+| **v6.2.0** | ![v6.2.0 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.2.0.json%3Fcb%3D20261217&cacheSeconds=1800) |
+| **v6.1.0** | ![v6.1.0 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.1.0.json%3Fcb%3D20261217&cacheSeconds=1800) |
+| **v6.0.0** | ![v6.0.0 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.0.0.json%3Fcb%3D20261217&cacheSeconds=1800) |
+
+---
+
 ## 硬件与系统要求（严格对齐 RTX Encore v2.7.0）
 
 RTX Encore 对 Smooth Motion 的底层驱动模块做了精确版本校验，不在白名单内的驱动会被直接拒绝生效，本工具会在部署前硬拦截不兼容组合：

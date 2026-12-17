@@ -161,17 +161,20 @@ namespace WowRTX30Manager
         public string ApiSeverity { get; set; }
         public string ApiEvalText { get; set; }
         public bool WinmmExists { get; set; }
+        public string JsoncSmoothMotionApi { get; set; }
         public string JsoncDisableInGameMenu { get; set; }
         public List<string> ConflictFiles { get; set; }
         public List<string> OverlayProcesses { get; set; }
         public bool WowRunning { get; set; }
         public double WowRunningSeconds { get; set; }
         public bool ProxyLogStaleOrMissing { get; set; }
+        public bool ForDiagnosticExport { get; set; }
         public EncoreRuntimeSnapshot Runtime { get; set; }
 
         public DiagnosticContext()
         {
             ClientDirWritable = true;
+            JsoncSmoothMotionApi = "";
             JsoncDisableInGameMenu = "";
             ConflictFiles = new List<string>();
             OverlayProcesses = new List<string>();
@@ -208,6 +211,12 @@ namespace WowRTX30Manager
                 gpuName.IndexOf("Quadro", StringComparison.OrdinalIgnoreCase) >= 0;
 
             if (!looksNvidia) return "non_nvidia";
+
+            // 工作站专业卡优先识别，避免 Ada / Quadro 被消费级正则误分代
+            if (Regex.IsMatch(gpuName, @"\bAda\b", RegexOptions.IgnoreCase) &&
+                gpuName.IndexOf("RTX", StringComparison.OrdinalIgnoreCase) >= 0) return "rtx40";
+            if (Regex.IsMatch(gpuName, @"\bQuadro\s+RTX\b", RegexOptions.IgnoreCase)) return "rtx20";
+            if (Regex.IsMatch(gpuName, @"\bRTX\s*A\d{3,4}\b", RegexOptions.IgnoreCase)) return "rtx30";
 
             if (Regex.IsMatch(gpuName, @"RTX\s*50\d{2}", RegexOptions.IgnoreCase)) return "rtx50";
             if (Regex.IsMatch(gpuName, @"RTX\s*40\d{2}", RegexOptions.IgnoreCase)) return "rtx40";
@@ -340,6 +349,7 @@ namespace WowRTX30Manager
                 return "d3d12_default";
             }
 
+            string lastResult = "d3d12_default";
             try
             {
                 using (FileStream fs = new FileStream(configWtfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -348,23 +358,29 @@ namespace WowRTX30Manager
                     string line;
                     while ((line = sr.ReadLine()) != null)
                     {
-                        Match m = Regex.Match(line, @"^\s*SET\s+GxApi\s+""([^""]+)""", RegexOptions.IgnoreCase);
+                        Match m = Regex.Match(line, @"^\s*SET\s+GxApi\s+(?:""([^""]*)""|(\S+))", RegexOptions.IgnoreCase);
                         if (m.Success)
                         {
-                            string val = m.Groups[1].Value.Trim();
-                            if (val.IndexOf("D3D12", StringComparison.OrdinalIgnoreCase) >= 0) return "d3d12";
-                            if (val.IndexOf("D3D11", StringComparison.OrdinalIgnoreCase) >= 0) return "d3d11";
-                            if (val.IndexOf("D3D9", StringComparison.OrdinalIgnoreCase) >= 0) return "d3d9";
-                            if (val.IndexOf("OpenGL", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                val.Equals("GL", StringComparison.OrdinalIgnoreCase)) return "opengl";
-                            return "unknown:" + val;
+                            string val = (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Trim();
+                            if (string.IsNullOrEmpty(val) ||
+                                val.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
+                                val.Equals("default", StringComparison.OrdinalIgnoreCase))
+                            {
+                                lastResult = "d3d12_default";
+                            }
+                            else if (val.IndexOf("D3D12", StringComparison.OrdinalIgnoreCase) >= 0) lastResult = "d3d12";
+                            else if (val.IndexOf("D3D11", StringComparison.OrdinalIgnoreCase) >= 0) lastResult = "d3d11";
+                            else if (val.IndexOf("D3D9", StringComparison.OrdinalIgnoreCase) >= 0) lastResult = "d3d9";
+                            else if (val.IndexOf("OpenGL", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     val.Equals("GL", StringComparison.OrdinalIgnoreCase)) lastResult = "opengl";
+                            else lastResult = "unknown:" + val;
                         }
                     }
                 }
             }
             catch { }
 
-            return "d3d12_default";
+            return lastResult;
         }
 
         public static string NormalizeGameApi(string gameGxApi)
@@ -563,27 +579,22 @@ namespace WowRTX30Manager
                 if (gpuName.IndexOf(vm, StringComparison.OrdinalIgnoreCase) >= 0) return false;
             }
 
-            // Intel 核显特征
-            string[] intelIgpuMarkers = new string[] {
-                "Intel", "UHD Graphics", "Iris", "HD Graphics"
-            };
-            foreach (string im in intelIgpuMarkers)
+            // 排除明确的 AMD / Intel 独立显卡（避免双独显台式机被误叫“核显”）
+            if (Regex.IsMatch(gpuName, @"\bRX\s*\d{3,4}\b", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(gpuName, @"\bArc(?:\s*\(TM\)|\s*™)?\s*[AB]\d{3}\b", RegexOptions.IgnoreCase) ||
+                gpuName.IndexOf("Radeon Pro", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                gpuName.IndexOf("Radeon VII", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                gpuName.IndexOf("FirePro", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                if (gpuName.IndexOf(im, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                return false;
             }
 
-            // AMD 需更谨慎：排除 RX 系列独立显卡（如 Radeon RX 6600/7900），仅保留核显特征
-            bool looksAmd = gpuName.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            gpuName.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            gpuName.IndexOf("Vega", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (!looksAmd) return false;
-
-            if (Regex.IsMatch(gpuName, @"\bRX\s*\d{3,4}", RegexOptions.IgnoreCase)) return false;
-            if (gpuName.IndexOf("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                gpuName.IndexOf("Radeon Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                gpuName.IndexOf("Vega", StringComparison.OrdinalIgnoreCase) >= 0)
+            string[] igpuMarkers = new string[] {
+                "Intel", "UHD", "Iris", "HD Graphics", "AMD", "Radeon", "Vega"
+            };
+            foreach (string im in igpuMarkers)
             {
-                return true;
+                if (gpuName.IndexOf(im, StringComparison.OrdinalIgnoreCase) >= 0) return true;
             }
             return false;
         }
@@ -731,6 +742,7 @@ namespace WowRTX30Manager
         public static string ParseConfigWtfGxAdapter(string configWtfPath)
         {
             if (string.IsNullOrEmpty(configWtfPath) || !File.Exists(configWtfPath)) return "";
+            string lastVal = "";
             try
             {
                 using (FileStream fs = new FileStream(configWtfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -743,13 +755,13 @@ namespace WowRTX30Manager
                         if (m.Success)
                         {
                             string v = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
-                            return (v ?? "").Trim();
+                            lastVal = (v ?? "").Trim();
                         }
                     }
                 }
             }
             catch { }
-            return "";
+            return lastVal;
         }
 
         public static bool IsAdapterPointingToIntegratedGpu(string gxAdapterValue)
@@ -1329,12 +1341,21 @@ namespace WowRTX30Manager
                 matchesCurrentClient = true;
                 if (matchedEarliest < DateTime.MaxValue) earliestStartUtc = matchedEarliest;
             }
-            else if (!sawUnmatchedKnownPath && sawUnknownPathWithMatchingName)
+            else if (string.IsNullOrEmpty(normClientDir) && !sawUnmatchedKnownPath && sawUnknownPathWithMatchingName)
             {
                 matchesCurrentClient = true;
                 if (unknownPathMatchedNameEarliest < DateTime.MaxValue) earliestStartUtc = unknownPathMatchedNameEarliest;
             }
             return true;
+        }
+
+        public static bool IsProxyLogStaleForRunningProcess(EncoreRuntimeSnapshot runtime, DateTime wowStartUtc)
+        {
+            if (runtime == null || wowStartUtc <= DateTime.MinValue) return false;
+            DateTime cutoff = wowStartUtc.AddSeconds(-5);
+            bool logFresh = runtime.LogExists && runtime.LogLastWriteUtc >= cutoff;
+            bool statusFresh = runtime.StatusExists && runtime.StatusLastWriteUtc >= cutoff;
+            return !(logFresh || statusFresh);
         }
 
         public static void ReadJsoncAllFields(
@@ -1366,120 +1387,6 @@ namespace WowRTX30Manager
                 }
             }
             catch { }
-        }
-
-        public static bool IsRuntimeInventoryOrLoadTraceLine(string line)
-        {
-            if (string.IsNullOrEmpty(line)) return false;
-            if (line.IndexOf("[RUNTIME] module ", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (line.IndexOf("[LOAD] ", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            return false;
-        }
-
-        public static bool IsNvPresentFailureLine(string line)
-        {
-            if (string.IsNullOrEmpty(line)) return false;
-            if (line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) < 0) return false;
-            if (IsRuntimeInventoryOrLoadTraceLine(line)) return false;
-            if (line.IndexOf("[RUNTIME]", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            if (line.IndexOf("[LOAD]", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            if (line.IndexOf("[NR Present]", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-
-            // 明确正常的路径/初始化/Vulkan 观察日志，不参与失败判定
-            string[] safeLines = new string[] {
-                "NvPresent source:",
-                "NvPresent candidate:",
-                "Verified NvPresent path:",
-                "NvPresent D3D11 backend initialized",
-                "NvPresent D3D12 backend initialized",
-                "NvPresent initializes when",
-                "Vulkan init trace unavailable: NvPresent is not loaded"
-            };
-            foreach (string safe in safeLines)
-            {
-                if (line.IndexOf(safe, StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            }
-
-            // 上游 RTX Encore v2.7.0 明确记录的 NvPresent 失败模板
-            string[] explicitFailures = new string[] {
-                "NvPresent D3D gate did not activate",
-                "Loaded NvPresent64.dll path unavailable",
-                "NvPresent discovery refused",
-                "NvPresent discovery failed",
-                "NvPresent refused",
-                "NvPresent signature validation failed",
-                "NvPresent verification failed"
-            };
-            foreach (string pat in explicitFailures)
-            {
-                if (line.IndexOf(pat, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            }
-
-            // 兜底：剔除成功返回 error=0 后再检查负面关键词，兼容未来新增日志措辞
-            string cleaned = Regex.Replace(line, @"\berror\s*=\s*0x?0+\b", "", RegexOptions.IgnoreCase);
-            string[] negWords = new string[] { "fail", "error", "missing", "refus", "reject", "not found", "unavailable", "did not activate" };
-            foreach (string w in negWords)
-            {
-                if (cleaned.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            }
-            return false;
-        }
-
-        public static bool IsDriverProfileMismatchLine(string line)
-        {
-            if (string.IsNullOrEmpty(line)) return false;
-            if (IsRuntimeInventoryOrLoadTraceLine(line)) return false;
-            if (line.IndexOf("Matched driver profile", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            if (line.IndexOf("[DLSS-PRESET]", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            if (line.IndexOf("driver-not-inspected", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (line.IndexOf("driver profile", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                string[] negWords = new string[] { "not supported", "unsupported", "mismatch", "reject", "unrecognized", "not found" };
-                foreach (string w in negWords)
-                {
-                    if (line.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-                }
-            }
-            return false;
-        }
-
-        public static bool IsHookFailureLine(string line)
-        {
-            if (string.IsNullOrEmpty(line)) return false;
-            if (IsRuntimeInventoryOrLoadTraceLine(line)) return false;
-            // XeFG 功能的 DXGI 阻塞日志不代表 Smooth Motion 失效
-            if (line.IndexOf("xefg-blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            string[] pats = new string[] {
-                "blocked-by-dxgi-hook",
-                "nvapi-hook-failed",
-                "nvapi_QueryInterface could not be hooked",
-                "Move DLSSG-SM86",
-                "system-dxgi-hook-install-failed"
-            };
-            foreach (string p in pats)
-            {
-                if (line.IndexOf(p, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            }
-            return false;
-        }
-
-        public static bool IsExplicitCudaFailureLine(string line)
-        {
-            if (string.IsNullOrEmpty(line)) return false;
-            if (IsRuntimeInventoryOrLoadTraceLine(line)) return false;
-            string[] pats = new string[] {
-                "CUDA fatbin rewrite failed",
-                "CUDA dispatch resolver failed",
-                "Refused malformed or unreadable CUDA fatbin",
-                "Refused FP8 or invalid CUDA fatbin",
-                "CUDA load slot is not trusted executable driver code",
-                "CUDA load slot changed during installation"
-            };
-            foreach (string p in pats)
-            {
-                if (line.IndexOf(p, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            }
-            return false;
         }
 
         public static EncoreRuntimeSnapshot ParseEncoreRuntimeSnapshot(string clientDir)
@@ -1589,21 +1496,35 @@ namespace WowRTX30Manager
                         string line = rawLine.Trim();
                         if (string.IsNullOrEmpty(line)) continue;
 
-                        // 跳过 [RUNTIME] module 清点行与 [LOAD] 加载追踪行，避免路径/version_status=missing-resource/error=0 被误判为驱动校验失败
-                        if (IsRuntimeInventoryOrLoadTraceLine(line)) continue;
-
                         if (line.IndexOf("ENCORE_MENU renderer-imports result=armed", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             line.IndexOf("Native multiplier overlay hooks installed: 1", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
                             snap.EncoreMenuArmed = true;
                         }
 
-                        if (IsHookFailureLine(line))
+                        // 跳过模块清点、普通 LoadLibrary 追踪及其他无关子系统日志，彻底避免 version_status=missing-resource / error=0 等正常字样触发误判
+                        bool isNonSmDiagnosticLine =
+                            line.IndexOf("[RUNTIME] ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[LOAD] ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[NR ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[XeSS", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[XEFG", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[UE]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[STARTUP]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[FLIP-METERING]", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        if (!isNonSmDiagnosticLine &&
+                            (line.IndexOf("blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("nvapi-hook-failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("nvapi_QueryInterface could not be hooked", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("Move DLSSG-SM86", StringComparison.OrdinalIgnoreCase) >= 0))
                         {
                             snap.HasHookFailure = true;
                         }
 
-                        Match mCuda = Regex.Match(line, @"CUDA status=(-?\d+)", RegexOptions.IgnoreCase);
+                        Match mCuda = !isNonSmDiagnosticLine
+                            ? Regex.Match(line, @"CUDA status=(-?\d+)", RegexOptions.IgnoreCase)
+                            : Match.Empty;
                         if (mCuda.Success)
                         {
                             if (mCuda.Groups[1].Value == "0")
@@ -1616,31 +1537,40 @@ namespace WowRTX30Manager
                                 snap.HasCudaFailure = true;
                             }
                         }
-                        else if (IsExplicitCudaFailureLine(line))
-                        {
-                            snap.HasCudaFailure = true;
-                        }
 
-                        if (IsNvPresentFailureLine(line))
+                        if (!isNonSmDiagnosticLine &&
+                            line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            line.IndexOf("version_status=", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            Regex.IsMatch(line, @"\b(fail(?:ed|ure)?|missing|refused|rejected|not found|invalid|corrupt|unable)\b|(?:\berror\b(?!\s*=\s*0\b))", RegexOptions.IgnoreCase))
                         {
                             snap.HasNvPresentFailure = true;
                         }
 
-                        if (IsDriverProfileMismatchLine(line))
+                        if (!isNonSmDiagnosticLine &&
+                            ((line.IndexOf("driver profile", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                              line.IndexOf("Matched driver profile", StringComparison.OrdinalIgnoreCase) < 0 &&
+                              (line.IndexOf("not supported", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               line.IndexOf("unsupported", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               line.IndexOf("mismatch", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               line.IndexOf("reject", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               line.IndexOf("unrecognized", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               line.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0)) ||
+                             line.IndexOf("driver-not-inspected", StringComparison.OrdinalIgnoreCase) >= 0))
                         {
                             snap.HasDriverProfileMismatch = true;
                         }
 
                         bool isKey =
-                            line.IndexOf("RTX Encore v", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[SM startup]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("GPU architecture:", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[SM86]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[SM75]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("ENCORE_MENU renderer-imports", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("nvapi-hook-failed", StringComparison.OrdinalIgnoreCase) >= 0;
+                            !isNonSmDiagnosticLine &&
+                            (line.IndexOf("RTX Encore v", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("[SM startup]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("GPU architecture:", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("[SM86]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("[SM75]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("ENCORE_MENU renderer-imports", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             line.IndexOf("nvapi-hook-failed", StringComparison.OrdinalIgnoreCase) >= 0);
 
                         if (isKey)
                         {
@@ -1723,6 +1653,10 @@ namespace WowRTX30Manager
             List<DiagnosticFinding> raw = new List<DiagnosticFinding>();
             if (ctx == null) return raw;
 
+            EncoreRuntimeSnapshot rt = ctx.Runtime;
+            bool proxyNotLoaded = ctx.WinmmExists && ctx.WowRunning && ctx.WowRunningSeconds >= 30.0 && ctx.ProxyLogStaleOrMissing;
+            bool isSessionActive = ctx.WinmmExists && !proxyNotLoaded && rt != null && rt.StatusExists && rt.State == "active";
+
             // 1. 硬件 / 32位 / 驱动精确白名单硬拦截
             if (!ctx.CanDeploy)
             {
@@ -1758,7 +1692,7 @@ namespace WowRTX30Manager
                     "以管理员重启", "relaunch_admin");
             }
 
-            // 3. Windows HAGS 硬件加速 GPU 调度
+            // 3. Windows HAGS 硬件加速 GPU 调度（已确认 active 时 UI 不误报，诊断包保留参考记录）
             if (ctx.CanDeploy)
             {
                 if (ctx.HagsState == "unsupported_os")
@@ -1767,20 +1701,43 @@ namespace WowRTX30Manager
                 }
                 else if (ctx.HagsState == "disabled" || ctx.HagsState == "default_off_win10")
                 {
-                    AddUniqueFinding(raw, "warn", "hags_disabled", ctx.HagsGuidance, "打开显示卡设置", "open_hags");
+                    if (!isSessionActive)
+                    {
+                        AddUniqueFinding(raw, "warn", "hags_disabled", ctx.HagsGuidance, "打开显示卡设置", "open_hags");
+                    }
+                    else if (ctx.ForDiagnosticExport)
+                    {
+                        AddUniqueFinding(raw, "info", "hags_registry_note_active",
+                            "参考：Smooth Motion 当前已激活（active），但注册表 HwSchMode 状态为 " + ctx.HagsState + "（可能受读取权限或系统默认策略影响）。",
+                            "", "");
+                    }
                 }
             }
 
-            // 4. 战网 -d3d11 启动参数
+            // 4. 战网 -d3d11 启动参数（若 RTX 30 已主动同步为 DX11 模式，或运行态已 active，则 UI 不误报）
             if (!string.IsNullOrEmpty(ctx.BnetD3d11Arg))
             {
-                AddUniqueFinding(raw, "warn", "bnet_d3d11_arg",
-                    "检测到战网启动参数包含 " + ctx.BnetD3d11Arg + "，会强制覆盖 DX12 设置导致补帧失效。请到战网「游戏设置 → 额外命令行参数」删除后重启游戏。",
-                    "", "");
+                bool intentionalDx11 = (ctx.GpuClass != "rtx20") &&
+                    "d3d11".Equals(ctx.JsoncSmoothMotionApi, StringComparison.OrdinalIgnoreCase);
+                if (!intentionalDx11)
+                {
+                    if (!isSessionActive)
+                    {
+                        AddUniqueFinding(raw, "warn", "bnet_d3d11_arg",
+                            "检测到战网启动参数包含 " + ctx.BnetD3d11Arg + "，会强制覆盖 DX12 设置导致补帧失效。请到战网「游戏设置 → 额外命令行参数」删除后重启游戏。",
+                            "", "");
+                    }
+                    else if (ctx.ForDiagnosticExport)
+                    {
+                        AddUniqueFinding(raw, "info", "bnet_d3d11_note_active",
+                            "参考：检测到战网配置含 " + ctx.BnetD3d11Arg + "，但当前 Smooth Motion 已激活（active）。",
+                            "", "");
+                    }
+                }
             }
 
-            // 5. 进程运行满 30 秒却仍无新代理日志（注入被拦截）
-            if (ctx.WinmmExists && ctx.WowRunning && ctx.WowRunningSeconds >= 30.0 && ctx.ProxyLogStaleOrMissing)
+            // 5. 同目录进程运行满 30 秒且 log 与 status.json 均未更新（注入被拦截）
+            if (proxyNotLoaded)
             {
                 AddUniqueFinding(raw, "error", "proxy_not_loaded",
                     "检测到魔兽已在运行但 winmm.dll 未产生本次运行日志：补丁未被游戏加载（常见原因：杀毒软件拦截，或曾对 Wow.exe 设置系统兼容模式/以管理员身份运行游戏）。",
@@ -1797,85 +1754,110 @@ namespace WowRTX30Manager
                     canFix ? "fix_api" : "");
             }
 
-            // 7. 冲突 DLL / 重复代理副本（已激活时降级为提示，避免健康机器被黄条打扰）
-            EncoreRuntimeSnapshot rt = ctx.Runtime;
-            bool smActive = rt != null && string.Equals(rt.State, "active", StringComparison.OrdinalIgnoreCase);
+            // 7. 冲突 DLL / 重复代理副本（已确认 active 说明当前可共存，UI 不打扰，诊断包留档）
             if (ctx.ConflictFiles != null && ctx.ConflictFiles.Count > 0)
             {
-                if (smActive)
-                {
-                    AddUniqueFinding(raw, "info", "conflict_dlls",
-                        "检测到魔兽目录存在以下第三方 DLL：" + string.Join("、", ctx.ConflictFiles.ToArray()) + "（当前补帧已正常激活，如后续异常可优先排查）。",
-                        "", "");
-                }
-                else
+                if (!isSessionActive)
                 {
                     AddUniqueFinding(raw, "warn", "conflict_dlls",
                         "检测到魔兽目录存在可能冲突的第三方 DLL：" + string.Join("、", ctx.ConflictFiles.ToArray()) + "。如补帧未生效，建议先备份移出后重启游戏。",
                         "", "");
                 }
+                else if (ctx.ForDiagnosticExport)
+                {
+                    AddUniqueFinding(raw, "info", "conflict_dlls_coexisting",
+                        "参考：目录存在第三方 DLL（" + string.Join("、", ctx.ConflictFiles.ToArray()) + "），当前会话已正常激活共存。",
+                        "", "");
+                }
             }
 
-            // 8. RTX Encore 运行日志与状态文件解析（高确定性故障在前）
+            // 8. RTX Encore 运行日志与状态文件解析（以 active 为权威，避免对健康会话和已修复旧日志误报）
             if (ctx.WinmmExists && rt != null)
             {
                 if (rt.Errors != null && rt.Errors.Count > 0)
                 {
-                    AddUniqueFinding(raw, smActive ? "warn" : "error", "encore_runtime_errors",
-                        "rtx-encore-status.json 报告运行" + (smActive ? "提示/错误（当前状态已激活）：" : "错误：") + string.Join("；", rt.Errors.ToArray()),
-                        "", "");
+                    if (!isSessionActive)
+                    {
+                        AddUniqueFinding(raw, "error", "encore_runtime_errors",
+                            "rtx-encore-status.json 报告运行错误：" + string.Join("；", rt.Errors.ToArray()),
+                            "", "");
+                    }
+                    else if (ctx.ForDiagnosticExport)
+                    {
+                        AddUniqueFinding(raw, "info", "encore_nonfatal_errors_active",
+                            "参考：Smooth Motion 已激活（active），但 status.json 含其他组件记录：" + string.Join("；", rt.Errors.ToArray()),
+                            "", "");
+                    }
                 }
 
                 if (rt.HasHookFailure)
                 {
-                    if (smActive)
-                    {
-                        AddUniqueFinding(raw, "info", "encore_hook_failure",
-                            "rtx-encore.log 检测到 DXGI / NVAPI 挂钩告警（blocked-by-dxgi-hook / nvapi-hook-failed），但当前补帧已激活；如后续未生效可排查 ReShade 伴生插件、微星小飞机统计/Overwolf 等叠加层或目录冲突 DLL。",
-                            "", "");
-                    }
-                    else
+                    if (!isSessionActive)
                     {
                         AddUniqueFinding(raw, "error", "encore_hook_failure",
                             "rtx-encore.log 检测到 DXGI / NVAPI 挂钩失败或阻塞（blocked-by-dxgi-hook / nvapi-hook-failed），请排查 ReShade 伴生插件、微星小飞机统计/Overwolf 等叠加层或目录冲突 DLL。",
+                            "", "");
+                    }
+                    else if (ctx.ForDiagnosticExport)
+                    {
+                        AddUniqueFinding(raw, "info", "encore_hook_note_active",
+                            "参考：rtx-encore.log 含挂钩告警特征，但 Smooth Motion 已激活（active）。",
                             "", "");
                     }
                 }
 
                 if (rt.HasCudaFailure)
                 {
-                    string cudaMsg = rt.CudaKernelFailed > 0
-                        ? string.Format("rtx-encore.log 检测到 Smooth Motion CUDA 内核加载失败（{0} 失败 / {1} 成功），请尝试干净重装推荐版本显卡驱动。", rt.CudaKernelFailed, rt.CudaKernelOk)
-                        : "rtx-encore.log 检测到 Smooth Motion CUDA 初始化异常（如 fatbin 重写失败或调度解析失败），请尝试干净重装推荐版本显卡驱动。";
-                    AddUniqueFinding(raw, "error", "encore_cuda_failure", cudaMsg, "", "");
+                    AddUniqueFinding(raw, isSessionActive ? "warn" : "error", "encore_cuda_failure",
+                        string.Format("rtx-encore.log 检测到 Smooth Motion CUDA 内核加载失败（{0} 失败 / {1} 成功），请尝试干净重装推荐版本显卡驱动。",
+                            rt.CudaKernelFailed, rt.CudaKernelOk),
+                        "", "");
                 }
 
                 if (rt.HasNvPresentFailure)
                 {
-                    AddUniqueFinding(raw, "warn", "encore_nvpresent_failure",
-                        "rtx-encore.log 检测到 NvPresent 驱动模块校验或加载异常，建议核对精确驱动白名单或以清洁安装重装驱动。",
-                        "打开 NVIDIA 驱动官网", "open_nv_drivers");
+                    if (!isSessionActive)
+                    {
+                        AddUniqueFinding(raw, "warn", "encore_nvpresent_failure",
+                            "rtx-encore.log 检测到 NvPresent 驱动模块校验或加载异常，建议核对精确驱动白名单或以清洁安装重装驱动。",
+                            "打开 NVIDIA 驱动官网", "open_nv_drivers");
+                    }
+                    else if (ctx.ForDiagnosticExport)
+                    {
+                        AddUniqueFinding(raw, "info", "encore_nvpresent_note_active",
+                            "参考：rtx-encore.log 含 NvPresent 异常字样，但 Smooth Motion 已激活（active）。",
+                            "", "");
+                    }
                 }
 
                 if (rt.State == "wrong-api")
                 {
-                    AddUniqueFinding(raw, "error", "session_wrong_api",
-                        "上次运行状态为 wrong-api：游戏实际启动的图形接口与 Smooth Motion 配置不一致，请确认游戏内为 DirectX 12 并重启游戏。",
-                        ctx.CanDeploy ? "修复接口并启用" : "", ctx.CanDeploy ? "fix_api" : "");
-                }
-                else if (rt.State == "driver-not-inspected")
-                {
-                    AddUniqueFinding(raw, "error", "session_driver_rejected",
-                        "上次运行驱动未通过 RTX Encore 签名校验（driver-not-inspected），请检查驱动是否为完整版官方白名单版本（推荐 621.47）。",
-                        "打开 NVIDIA 驱动官网", "open_nv_drivers");
-                }
-                else if (rt.HasDriverProfileMismatch)
-                {
-                    if (smActive)
+                    if (ctx.ApiSeverity == "ok")
                     {
-                        AddUniqueFinding(raw, "info", "session_driver_rejected",
-                            "rtx-encore.log 出现驱动 profile 不匹配记录，但当前状态已激活；如遇异常可核对官方白名单驱动（推荐 621.47）。",
-                            "打开 NVIDIA 驱动官网", "open_nv_drivers");
+                        AddUniqueFinding(raw, "info", "session_stale_fixed_api",
+                            "上次运行因图形接口不匹配（wrong-api）未生效；当前配置已对齐，重新进入游戏后将自动刷新运行状态。",
+                            "", "");
+                    }
+                    else
+                    {
+                        AddUniqueFinding(raw, "error", "session_wrong_api",
+                            "上次运行状态为 wrong-api：游戏实际启动的图形接口与 Smooth Motion 配置不一致，请确认游戏内为 DirectX 12 并重启游戏。",
+                            ctx.CanDeploy ? "修复接口并启用" : "", ctx.CanDeploy ? "fix_api" : "");
+                    }
+                }
+                else if (!isSessionActive && (rt.State == "driver-not-inspected" || rt.HasDriverProfileMismatch))
+                {
+                    bool driverAlreadyChangedToSupported =
+                        ctx.DriverSupported &&
+                        !string.IsNullOrEmpty(ctx.DriverShortVer) &&
+                        (string.IsNullOrEmpty(rt.DriverProfile) ||
+                         !ctx.DriverShortVer.Equals(rt.DriverProfile, StringComparison.OrdinalIgnoreCase));
+
+                    if (driverAlreadyChangedToSupported)
+                    {
+                        AddUniqueFinding(raw, "info", "session_stale_driver_upgraded",
+                            "上次运行驱动未通过校验，但当前已检测到白名单驱动 " + ctx.DriverShortVer + "；重新进入游戏后将自动刷新运行状态。",
+                            "", "");
                     }
                     else
                     {
@@ -1888,19 +1870,12 @@ namespace WowRTX30Manager
                 {
                     int waitingSpecificCount = 0;
 
-                    // 仅当 Config.wtf 明确指向核显时才作为警告；仅“未设置高性能偏好”降级为提示
-                    if (ctx.HasIntegratedGpu && CompatibilityEngine.IsAdapterPointingToIntegratedGpu(ctx.GxAdapter))
+                    if (ctx.HasIntegratedGpu && (CompatibilityEngine.IsAdapterPointingToIntegratedGpu(ctx.GxAdapter) || !ctx.IsHighPerfPref))
                     {
                         AddUniqueFinding(raw, "warn", "session_waiting_igpu",
-                            "上次运行卡在 " + rt.State + "：检测到 Config.wtf 图形卡指向核显，请先绑定高性能独显并在游戏内确认图形卡选为 NVIDIA RTX，再重启游戏。",
+                            "上次运行卡在 " + rt.State + "：检测到核显与独显共存且未锁定高性能显卡，请先绑定高性能独显并在游戏内确认图形卡选为 NVIDIA RTX，再重启游戏。",
                             "绑定高性能独显", "bind_high_perf_gpu");
                         waitingSpecificCount++;
-                    }
-                    else if (ctx.HasIntegratedGpu && !ctx.IsHighPerfPref)
-                    {
-                        AddUniqueFinding(raw, "info", "session_waiting_no_highperf_pref",
-                            "上次运行卡在 " + rt.State + "：核显与独显共存且未在 Windows 图形设置中显式绑定高性能独显（默认通常已使用独显；如游戏内图形卡未选对可尝试绑定）。",
-                            "绑定高性能独显", "bind_high_perf_gpu");
                     }
                     if (!ctx.IsLikelyLaptop && ctx.PrimaryDisplay != null && ctx.PrimaryDisplay.IsIntegratedGpu)
                     {
@@ -1911,9 +1886,10 @@ namespace WowRTX30Manager
                     }
                     if (CompatibilityEngine.IsExplicitNonIntegratedGxAdapter(ctx.GxAdapter))
                     {
-                        AddUniqueFinding(raw, "info", "session_waiting_locked_adapter",
-                            "上次运行卡在 " + rt.State + "：当前客户端 Config.wtf 指定了图形卡（" + ctx.GxAdapter + "）。若游戏内存在同名重复显卡条目或手动指定未生效，可尝试改为「自动检测」后重启游戏。",
+                        AddUniqueFinding(raw, "warn", "session_waiting_locked_adapter",
+                            "上次运行卡在 " + rt.State + "：检测到当前客户端 Config.wtf 手动锁定了图形卡（" + ctx.GxAdapter + "）。若游戏内存在同名重复显卡条目或多屏枚举差异，手动指定可能导致补帧无法激活，建议改为「自动检测」后重启游戏。",
                             "改为自动检测", "reset_gxadapter_auto");
+                        waitingSpecificCount++;
                     }
                     if (ctx.DriverSupported && CompatibilityEngine.IsLegacySupportedDriver(ctx.GpuClass, ctx.DriverShortVer))
                     {
@@ -1944,16 +1920,11 @@ namespace WowRTX30Manager
                             "打开显示卡设置", "open_hags");
                     }
                 }
-                else if (!string.IsNullOrEmpty(rt.State) && !smActive)
-                {
-                    AddUniqueFinding(raw, "warn", "session_state_unknown",
-                        "上次运行返回未识别状态（" + rt.State + "）：补帧可能未正常激活，建议导出诊断包查看 rtx-encore.log 进一步排查。",
-                        "", "");
-                }
             }
 
-            // 9. Config.wtf GxAdapter 明确指向核显
-            if (ctx.HasIntegratedGpu &&
+            // 9. Config.wtf GxAdapter 明确指向核显（未激活时提示）
+            if (!isSessionActive &&
+                ctx.HasIntegratedGpu &&
                 CompatibilityEngine.IsAdapterPointingToIntegratedGpu(ctx.GxAdapter) &&
                 !HasFindingCode(raw, "session_waiting_igpu"))
             {
@@ -1962,11 +1933,12 @@ namespace WowRTX30Manager
                     "绑定高性能独显", "bind_high_perf_gpu");
             }
 
-            // 10. 台式机主屏接在核显输出口（笔记本与副屏接核显均不误报；未卡在 waiting 时作为温和提示）
+            // 10. 台式机主屏接在核显输出口（已确认 active 时 UI 不打扰，诊断包仍保留供延迟排查）
             if (!ctx.IsLikelyLaptop &&
                 ctx.PrimaryDisplay != null &&
                 ctx.PrimaryDisplay.IsIntegratedGpu &&
-                !HasFindingCode(raw, "session_waiting_desktop_primary_igpu"))
+                !HasFindingCode(raw, "session_waiting_desktop_primary_igpu") &&
+                (!isSessionActive || ctx.ForDiagnosticExport))
             {
                 AddUniqueFinding(raw, "info", "desktop_primary_on_igpu",
                     "提示：检测到台式机主显示器（" + ctx.PrimaryDisplay.DeviceName + "）接在核显（" + ctx.PrimaryDisplay.AdapterName + "）上，会多一跳跨卡输出延迟；若非刻意核显带屏省电，建议将主屏视频线改插回 RTX 显卡接口。",
@@ -1982,8 +1954,8 @@ namespace WowRTX30Manager
                     "关闭冗余挂钩", "disable_menu_hook");
             }
 
-            // 12. RTX 20 实验性支持提示
-            if (ctx.CanDeploy && ctx.GpuClass == "rtx20")
+            // 12. RTX 20 实验性支持提示（已激活时 UI 保持全绿简洁，未激活与诊断包仍显示说明）
+            if (ctx.CanDeploy && ctx.GpuClass == "rtx20" && (!isSessionActive || ctx.ForDiagnosticExport))
             {
                 AddUniqueFinding(raw, "info", "rtx20_experimental",
                     "RTX 20（Turing）为实验性支持：仅支持 DirectX 12（不支持 DX11），要求驱动 621.47 / 621.40 / 621.35 / 621.24 / 621.14 / 621.01。",
@@ -2562,7 +2534,7 @@ namespace WowRTX30Manager
             sb.AppendLine("[Meta]");
             sb.AppendLine(string.Format("ExportTimeLocal: {0:yyyy-MM-dd HH:mm:ss zzz}", DateTime.Now));
             sb.AppendLine(string.Format("ExportTimeUtc: {0:yyyy-MM-dd HH:mm:ss}Z", DateTime.UtcNow));
-            sb.AppendLine("ManagerTarget: v6.2.3 Single-File | " + (encoreVersion ?? ""));
+            sb.AppendLine("ManagerTarget: v6.2.2 Single-File | " + (encoreVersion ?? ""));
             sb.AppendLine("ManagerExePath: " + exeLoc);
             sb.AppendLine("IsAdministrator: " + isAdmin);
             sb.AppendLine();
@@ -2730,6 +2702,7 @@ namespace WowRTX30Manager
             diagCtx.ApiSeverity = apiSeverity;
             diagCtx.ApiEvalText = apiEval;
             diagCtx.WinmmExists = proxyExists;
+            diagCtx.JsoncSmoothMotionApi = jsoncApi;
             diagCtx.JsoncDisableInGameMenu = jsoncDisableMenu;
             diagCtx.ConflictFiles = conflictNamesForEval;
             diagCtx.OverlayProcesses = overlayProcs;
@@ -2737,8 +2710,9 @@ namespace WowRTX30Manager
             if (diagCtx.WowRunning && wowStartUtc > DateTime.MinValue)
             {
                 diagCtx.WowRunningSeconds = (DateTime.UtcNow - wowStartUtc).TotalSeconds;
-                diagCtx.ProxyLogStaleOrMissing = (!runtime.LogExists) || (runtime.LogLastWriteUtc < wowStartUtc.AddSeconds(-5));
+                diagCtx.ProxyLogStaleOrMissing = CompatibilityEngine.IsProxyLogStaleForRunningProcess(runtime, wowStartUtc);
             }
+            diagCtx.ForDiagnosticExport = true;
             diagCtx.Runtime = runtime;
 
             List<DiagnosticFinding> diagFindings = DiagnosticEngine.Evaluate(diagCtx);
@@ -3870,7 +3844,7 @@ namespace WowRTX30Manager
             }
 
             titlePanel.Children.Add(Txt("WoW Smooth Motion 管理器", P.Ink, 12.5, true));
-            TextBlock verSub = Txt("v6.2.3 · " + ENCORE_VERSION, P.Muted, 11.5, false);
+            TextBlock verSub = Txt("v6.2.2 · " + ENCORE_VERSION, P.Muted, 11.5, false);
             verSub.Margin = new Thickness(8, 0, 0, 0);
             verSub.VerticalAlignment = VerticalAlignment.Center;
             titlePanel.Children.Add(verSub);
@@ -4755,7 +4729,7 @@ namespace WowRTX30Manager
             if (winmmExists && wowRunningHere && wowStartUtc > DateTime.MinValue)
             {
                 runningSeconds = (DateTime.UtcNow - wowStartUtc).TotalSeconds;
-                proxyLogStaleOrMissing = (!runtime.LogExists) || (runtime.LogLastWriteUtc < wowStartUtc.AddSeconds(-5));
+                proxyLogStaleOrMissing = CompatibilityEngine.IsProxyLogStaleForRunningProcess(runtime, wowStartUtc);
                 if (runningSeconds >= 30.0 && proxyLogStaleOrMissing)
                 {
                     _lastProxyNotLoaded = true;
@@ -5346,7 +5320,7 @@ namespace WowRTX30Manager
             if (winmmExists && wowRunningHere && wowStartUtc > DateTime.MinValue)
             {
                 wowRunningSec = (DateTime.UtcNow - wowStartUtc).TotalSeconds;
-                proxyLogStaleOrMissing = (!runtime.LogExists) || (runtime.LogLastWriteUtc < wowStartUtc.AddSeconds(-5));
+                proxyLogStaleOrMissing = CompatibilityEngine.IsProxyLogStaleForRunningProcess(runtime, wowStartUtc);
             }
 
             DiagnosticContext diagCtx = new DiagnosticContext();
@@ -5373,12 +5347,14 @@ namespace WowRTX30Manager
             diagCtx.ApiSeverity = apiSeverity;
             diagCtx.ApiEvalText = apiEvalText;
             diagCtx.WinmmExists = winmmExists;
+            diagCtx.JsoncSmoothMotionApi = _loadedSmoothMotionApi;
             diagCtx.JsoncDisableInGameMenu = _loadedDisableInGameMenu;
             diagCtx.ConflictFiles = conflictFiles;
             diagCtx.OverlayProcesses = CompatibilityEngine.DetectRunningOverlayProcesses();
             diagCtx.WowRunning = wowRunningHere;
             diagCtx.WowRunningSeconds = wowRunningSec;
             diagCtx.ProxyLogStaleOrMissing = proxyLogStaleOrMissing;
+            diagCtx.ForDiagnosticExport = false;
             diagCtx.Runtime = runtime;
 
             List<DiagnosticFinding> findings = DiagnosticEngine.Evaluate(diagCtx);
@@ -5451,7 +5427,7 @@ namespace WowRTX30Manager
                             _valProxy.Text = string.Format("已部署 v2.7.0 ({0})，但当前游戏未加载", archBadge);
                             _valProxy.Foreground = P.AccentRed;
                         }
-                        else if (_lastSessionState == "active" && (runtime.Errors == null || runtime.Errors.Count == 0) && !runtime.HasHookFailure && !runtime.HasCudaFailure)
+                        else if (_lastSessionState == "active" && !runtime.HasCudaFailure)
                         {
                             SetBadge("#102416", "#1B5C2A", P.AccentGreen, "已激活 · v2.7.0");
                             _valProxy.Text = string.Format("已部署 RTX Encore v2.7.0 ({0:F1} MB · {1})", winmmInfo.Length / (1024.0 * 1024.0), archBadge);
@@ -5461,8 +5437,7 @@ namespace WowRTX30Manager
                                  _lastSessionState == "wrong-api" || _lastSessionState == "failed" ||
                                  _lastSessionState == "driver-not-inspected" ||
                                  (runtime.Errors != null && runtime.Errors.Count > 0) ||
-                                 runtime.HasCudaFailure || runtime.HasNvPresentFailure || runtime.HasDriverProfileMismatch ||
-                                 (!_lastSessionState.Equals("active", StringComparison.OrdinalIgnoreCase) && runtime.HasHookFailure))
+                                 runtime.HasHookFailure || runtime.HasCudaFailure)
                         {
                             SetBadge("#282312", "#5C4E1B", P.AccentGold, "已部署 · 未激活");
                             _valProxy.Text = string.Format("已部署 RTX Encore v2.7.0 ({0:F1} MB · {1} · 未激活)", winmmInfo.Length / (1024.0 * 1024.0), archBadge);

@@ -17,7 +17,7 @@
 - **前置硬件、日志自检与环境预检（`CompatibilityEngine` + `DiagnosticEngine`）**：
   - 自动解析显卡型号（多 NVIDIA 卡按 RTX 30/20 优先级选取）、NVIDIA 精确驱动版本号、目标客户端 PE 架构（拦截 32 位 / DX9 老端）及 `WTF\Config.wtf` 图形接口与锁帧上限。
   - 双向对齐 `WTF\Config.wtf`（`GxApi`）与 `rtx-encore.jsonc`（`smoothMotionApi`）；RTX 30 下游戏为 DX11 时可自选切 DX12（推荐）或同步保留 DX11。
-  - **v6.2.3 日志驱动自检与多项外显**：同一套 `DiagnosticEngine` 同时驱动主界面警示条与诊断包 `[Auto Diagnosis]`——读取 `rtx-encore-status.json`（含 `errors[]`）与 `rtx-encore.log` 关键运行阶段、监测魔兽进程启动 30 秒后仍未生成新代理日志时的拦截告警、采集 Win32 活跃显示器→显卡拓扑（自动区分台式机主屏接核显与笔记本防误报）、识别 `disableInGameMenu: false` 旧配置残留与受保护目录写权限；`waiting`/`off` 未激活态改为**并列展示全部命中原因**（涵盖核显未绑、台式机主屏接核显、客户端 `Config.wtf` 手动锁定显卡引发的重复条目冲突与「改为自动检测」一键修复、较早白名单驱动升级至 `621.47` 提醒、后台叠加层及 HAGS 核验），支持同时命中多项问题时的**原地折叠展开**与一键直达操作（打开显示卡设置、绑定高性能独显、改为自动检测、同步配置、关闭冗余挂钩、以管理员身份重启、打开 NVIDIA 驱动官网）。日志解析已按上游 RTX Encore v2.7.0 真实输出模板加固：跳过 `[RUNTIME] module` 模块清点行与 `[LOAD]` 加载追踪行，排除 `version_status=missing-resource`、`error=0`、`[NR Present]`、`[DLSS-PRESET]`、`xefg-blocked-by-dxgi-hook` 等正常字段误判；补齐显式 CUDA 失败模板与未识别状态兜底提示；已激活态下的 `errors[]` / Hook 告警 / 冲突 DLL 自动降级为提示，不再弹黄红条打扰。
+  - **v6.2.2 防误报加固与分层自检**：同一套 `DiagnosticEngine` 实行「**主界面保守零误报、诊断包保留全量线索**」分层策略——确立 `smoothMotion.state == "active"` 权威静默原则（已激活时 UI 不再弹出猜测性/非致命告警，诊断包仍完整留档）；日志解析精准过滤 `[RUNTIME]` / `[LOAD]` / 无关子系统与 `missing-resource` / `error=0`，修复正常环境下 `NvPresent64.dll` 误报；将未加载检测收紧为严格同目录进程匹配 + 30 秒阈值 + 双文件时间戳核验；旧日志的 `wrong-api` / `driver-not-inspected` 在用户已修好配置或升级驱动后自动降级为温和重启提示；兼容 `Config.wtf` 中 `SET GxApi "Auto"` 与末行生效规则，并修正工作站卡（Ada / Quadro）及 AMD/Intel 独显分类；`waiting`/`off` 未激活态并列展示全部命中原因（含手动锁显卡「改为自动检测」、较早白名单驱动升级提示等）并支持原地折叠展开与一键直达操作。
   - 下拉框直接标出各客户端分支当前状态（`· 已开启` / `· 已暂停`），状态卡底行联动主屏实际刷新率与 `maxFPS` 给出贴合魔兽 CPU 瓶颈工况的锁帧与低延迟参考。
   - 区分顶部状态胶囊的「已部署 · 待进游戏验证」「已部署 · 未激活」「未加载 · 被拦截」与真正运行生效后的「已激活 · v2.7.0」，`上次运行` 附带本地时间戳。
   - 内置「禁用游戏内菜单挂钩 (`disableInGameMenu: true`)」，跳过在魔兽客户端内无效且易冲突的浮层绘制挂钩。
@@ -31,6 +31,7 @@
 
 | 版本 | 全渠道下载量（GitHub · 蓝奏云） |
 | :--- | :--- |
+| **v6.2.2** | ![v6.2.2 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.2.2.json%3Fcb%3D20261217&cacheSeconds=1800) |
 | **v6.2.1** | ![v6.2.1 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.2.1.json%3Fcb%3D20261217&cacheSeconds=1800) |
 | **v6.2.0** | ![v6.2.0 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.2.0.json%3Fcb%3D20261217&cacheSeconds=1800) |
 | **v6.1.0** | ![v6.1.0 下载](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Ftyujrtuy%2F5d77db24fabd8cfc9050fbb9d93c1ddb%2Fraw%2Fver_v6.1.0.json%3Fcb%3D20261217&cacheSeconds=1800) |
@@ -55,7 +56,7 @@ RTX Encore 对 Smooth Motion 的底层驱动模块做了精确版本校验，不
 ## 快速使用
 
 1. 前往 **[Releases](https://github.com/tyujrtuy/wow-smooth-motion-manager/releases)** 下载 `WoW_RTX20-30_SmoothMotion_Manager.exe`（本地源码编译默认名 `WoW_RTX20-30_帧生成管理.exe`，二者完全同源）与同附的 `THIRD-PARTY-NOTICES.md`。
-   - `v6.2.3` SHA-256：`05254C5FC46CB2C539BAE6A18AD60D32E852D30DBF42250FACDA7A96297E7B91`
+   - `v6.2.2` SHA-256：`DB679450BBE79899A3FEAAD20E1AE5D35C4CF38C02D850D49BBB832F9209B0BD`
 2. 双击运行工具（无需提前退出战网，但操作前需保证《魔兽世界》游戏进程已关闭）。
 3. 在顶部「客户端」下拉框选择目标版本，或点击「浏览...」选定任意魔兽客户端目录。
 4. 确认「显卡与驱动」显示白名单支持后，点击 **「一键开启补帧」**；首次部署后推荐在游戏内保持 **DirectX 12**，并将**前台帧数上限设为显示器刷新率的一半**（例如 144Hz 锁 72、180Hz 锁 90），为 2× 补帧留出 GPU 余量。

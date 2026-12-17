@@ -124,7 +124,7 @@ namespace WowRTX30Manager
         public string Code { get; set; }
         public string Message { get; set; }
         public string ActionLabel { get; set; }
-        public string ActionKind { get; set; } // open_hags, bind_high_perf_gpu, fix_api, disable_menu_hook, relaunch_admin, open_nv_drivers, ""
+        public string ActionKind { get; set; } // open_hags, bind_high_perf_gpu, reset_gxadapter_auto, fix_api, disable_menu_hook, relaunch_admin, open_nv_drivers, ""
 
         public DiagnosticFinding()
         {
@@ -190,6 +190,10 @@ namespace WowRTX30Manager
 
         public static readonly string[] SUPPORTED_DRIVERS_RTX20 = new string[] {
             "621.47", "621.40", "621.35", "621.24", "621.14", "621.01"
+        };
+
+        public static readonly string[] SUPPORTED_DRIVERS_LEGACY_RTX30 = new string[] {
+            "620.12", "617.42", "617.14", "616.92", "616.64", "591.86"
         };
 
         public static string ClassifyGpu(string gpuName)
@@ -260,6 +264,21 @@ namespace WowRTX30Manager
             foreach (string item in allowlist)
             {
                 if (item.Equals(driverShortVer.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool IsLegacySupportedDriver(string gpuClass, string driverShortVer)
+        {
+            if (string.IsNullOrEmpty(driverShortVer)) return false;
+            if (!IsDriverSupported(gpuClass, driverShortVer)) return false;
+            string trimmed = driverShortVer.Trim();
+            foreach (string item in SUPPORTED_DRIVERS_LEGACY_RTX30)
+            {
+                if (item.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -724,6 +743,73 @@ namespace WowRTX30Manager
             return LooksLikeRealIntegratedGpu(gxAdapterValue);
         }
 
+        public static bool IsExplicitNonIntegratedGxAdapter(string gxAdapterValue)
+        {
+            if (string.IsNullOrEmpty(gxAdapterValue)) return false;
+            string trimmed = gxAdapterValue.Trim();
+            if (trimmed.Length == 0) return false;
+            if (trimmed.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("auto detect", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("自动检测", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("0", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (IsAdapterPointingToIntegratedGpu(trimmed)) return false;
+            return true;
+        }
+
+        public static bool RemoveGxAdapterFromConfigWtfFile(
+            string wtfPath,
+            out string removedValue,
+            out bool unauthorized,
+            out string errMsg)
+        {
+            removedValue = "";
+            unauthorized = false;
+            errMsg = "";
+            if (string.IsNullOrEmpty(wtfPath) || !File.Exists(wtfPath)) return false;
+
+            try
+            {
+                string[] lines = File.ReadAllLines(wtfPath, Encoding.UTF8);
+                List<string> kept = new List<string>();
+                bool removed = false;
+                foreach (string line in lines)
+                {
+                    if (Regex.IsMatch(line, @"^\s*SET\s+GxAdapter\b", RegexOptions.IgnoreCase))
+                    {
+                        removed = true;
+                        if (string.IsNullOrEmpty(removedValue))
+                        {
+                            Match m = Regex.Match(line, @"^\s*SET\s+GxAdapter\s+(?:""([^""]*)""|(\S+))", RegexOptions.IgnoreCase);
+                            if (m.Success)
+                            {
+                                removedValue = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                            }
+                        }
+                        continue;
+                    }
+                    kept.Add(line);
+                }
+                if (!removed) return false;
+
+                File.WriteAllLines(wtfPath, kept.ToArray(), new UTF8Encoding(false));
+                return true;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                unauthorized = true;
+                errMsg = ex.Message;
+                return false;
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+                return false;
+            }
+        }
+
         public static string ReadWindowsGpuPreference(string exeFullPath)
         {
             if (string.IsNullOrEmpty(exeFullPath)) return "";
@@ -1075,29 +1161,29 @@ namespace WowRTX30Manager
         {
             if (primary == null || primary.RefreshHz <= 1)
             {
-                return "游戏内建议保持 DirectX 12，前台帧数上限设为显示器刷新率的一半（例如 144Hz 锁 72）。";
+                return "游戏内建议保持 DirectX 12；前台帧数上限可按需设为刷新率一半（如 144Hz 锁 72）以对齐刷新率并降功耗，追求低延迟且显卡未满载也可放宽。";
             }
             if (primary.RefreshHz <= 65)
             {
                 return string.Format(
-                    "当前主屏 {0}Hz：原生可稳 60 帧通常无需开补帧（不建议锁 30 帧补 60）；仅原生不足 60 帧且显卡未满载时开启。",
+                    "当前主屏 {0}Hz：原生可稳 60 帧通常无需开补帧（不建议锁 30 补 60）；仅主城/团本原生不足 60 帧时开启。",
                     primary.RefreshHz);
             }
             int half = primary.RefreshHz / 2;
-            if (useMaxFps && maxFps > 0 && maxFps >= primary.RefreshHz - 5)
+            if (useMaxFps && maxFps > 0 && maxFps > half + 5)
             {
                 return string.Format(
-                    "当前主屏 {0}Hz · 游戏前台上限 {1} FPS 偏高，2× 补帧建议降至 {2} FPS 左右以留出 15%~20% 显卡余量。",
+                    "当前主屏 {0}Hz · 前台已锁 {1} FPS（侧重低延迟；若出现画面撕裂、帧节奏不稳或风扇偏吵，可降至约 {2} FPS 对齐刷新率）。",
                     primary.RefreshHz, maxFps, half);
             }
             if (useMaxFps && maxFps > 0)
             {
                 return string.Format(
-                    "当前主屏 {0}Hz · 游戏前台已锁 {1} FPS（建议约 {2} FPS，如显卡仍吃满可适当下调）。",
-                    primary.RefreshHz, maxFps, half);
+                    "当前主屏 {0}Hz · 前台已锁 {1} FPS（已对齐刷新率，兼顾流畅与低功耗；若追求更低操作延迟可适当放宽）。",
+                    primary.RefreshHz, maxFps);
             }
             return string.Format(
-                "当前主屏 {0}Hz · 建议保持 DirectX 12，并将游戏前台帧数上限设为 {1} FPS 左右以留出显卡余量。",
+                "当前主屏 {0}Hz · 未设前台帧数上限（显卡未满载且无明显撕裂可保持；若想对齐刷新率、防撕裂或降低发热噪音，可锁在约 {1} FPS）。",
                 primary.RefreshHz, half);
         }
 
@@ -1646,31 +1732,52 @@ namespace WowRTX30Manager
                 }
                 else if (rt.State == "waiting" || rt.State == "off")
                 {
+                    int waitingSpecificCount = 0;
+
                     if (ctx.HasIntegratedGpu && (CompatibilityEngine.IsAdapterPointingToIntegratedGpu(ctx.GxAdapter) || !ctx.IsHighPerfPref))
                     {
                         AddUniqueFinding(raw, "warn", "session_waiting_igpu",
                             "上次运行卡在 " + rt.State + "：检测到核显与独显共存且未锁定高性能显卡，请先绑定高性能独显并在游戏内确认图形卡选为 NVIDIA RTX，再重启游戏。",
                             "绑定高性能独显", "bind_high_perf_gpu");
+                        waitingSpecificCount++;
                     }
-                    else if (!ctx.IsLikelyLaptop && ctx.PrimaryDisplay != null && ctx.PrimaryDisplay.IsIntegratedGpu)
+                    if (!ctx.IsLikelyLaptop && ctx.PrimaryDisplay != null && ctx.PrimaryDisplay.IsIntegratedGpu)
                     {
                         AddUniqueFinding(raw, "warn", "session_waiting_desktop_primary_igpu",
                             "上次运行卡在 " + rt.State + "：检测到台式机主显示器当前接在核显接口（" + ctx.PrimaryDisplay.AdapterName + "），可能导致独显未接管渲染；建议将主屏视频线直接插到 RTX 显卡口或先绑定高性能独显。",
                             "绑定高性能独显", "bind_high_perf_gpu");
+                        waitingSpecificCount++;
                     }
-                    else if (ctx.HagsState == "default_os")
+                    if (CompatibilityEngine.IsExplicitNonIntegratedGxAdapter(ctx.GxAdapter))
                     {
-                        AddUniqueFinding(raw, "warn", "session_waiting_hags_default",
-                            "上次运行卡在 " + rt.State + "：请确认 Windows「硬件加速 GPU 调度/计划」已开启并重启过电脑，且已进入角色 3D 画面。",
-                            "打开显示卡设置", "open_hags");
+                        AddUniqueFinding(raw, "warn", "session_waiting_locked_adapter",
+                            "上次运行卡在 " + rt.State + "：检测到当前客户端 Config.wtf 手动锁定了图形卡（" + ctx.GxAdapter + "）。若游戏内存在同名重复显卡条目或多屏枚举差异，手动指定可能导致补帧无法激活，建议改为「自动检测」后重启游戏。",
+                            "改为自动检测", "reset_gxadapter_auto");
+                        waitingSpecificCount++;
                     }
-                    else if (ctx.OverlayProcesses != null && ctx.OverlayProcesses.Count > 0)
+                    if (ctx.DriverSupported && CompatibilityEngine.IsLegacySupportedDriver(ctx.GpuClass, ctx.DriverShortVer))
+                    {
+                        AddUniqueFinding(raw, "warn", "session_waiting_legacy_driver",
+                            "上次运行卡在 " + rt.State + "：当前驱动 " + ctx.DriverShortVer + " 为较早的白名单版本，部分机型/笔记本环境下可能存在兼容差异，建议升级至推荐驱动 621.47 并重启电脑后重试。",
+                            "打开 NVIDIA 驱动官网", "open_nv_drivers");
+                        waitingSpecificCount++;
+                    }
+                    if (ctx.OverlayProcesses != null && ctx.OverlayProcesses.Count > 0)
                     {
                         AddUniqueFinding(raw, "warn", "session_waiting_overlays",
                             "上次运行卡在 " + rt.State + "：检测到后台叠加层（" + string.Join("、", ctx.OverlayProcesses.ToArray()) + "），建议临时关闭后重启游戏；如刚开启硬件加速 GPU 调度，请先重启电脑。",
                             "", "");
+                        waitingSpecificCount++;
                     }
-                    else
+                    if (ctx.HagsState == "default_os")
+                    {
+                        AddUniqueFinding(raw, "warn", "session_waiting_hags_default",
+                            "上次运行卡在 " + rt.State + "：请确认 Windows「硬件加速 GPU 调度/计划」已开启并重启过电脑，且已进入角色 3D 画面。",
+                            "打开显示卡设置", "open_hags");
+                        waitingSpecificCount++;
+                    }
+
+                    if (waitingSpecificCount == 0)
                     {
                         AddUniqueFinding(raw, "warn", "session_waiting_generic",
                             "上次运行卡在 " + rt.State + "：如刚开启「硬件加速 GPU 调度/计划」请先重启电脑；确认进到角色 3D 画面且游戏内为 DirectX 12 + NVIDIA 独显。",
@@ -2289,7 +2396,7 @@ namespace WowRTX30Manager
             sb.AppendLine("[Meta]");
             sb.AppendLine(string.Format("ExportTimeLocal: {0:yyyy-MM-dd HH:mm:ss zzz}", DateTime.Now));
             sb.AppendLine(string.Format("ExportTimeUtc: {0:yyyy-MM-dd HH:mm:ss}Z", DateTime.UtcNow));
-            sb.AppendLine("ManagerTarget: v6.2.0 Single-File | " + (encoreVersion ?? ""));
+            sb.AppendLine("ManagerTarget: v6.2.1 Single-File | " + (encoreVersion ?? ""));
             sb.AppendLine("ManagerExePath: " + exeLoc);
             sb.AppendLine("IsAdministrator: " + isAdmin);
             sb.AppendLine();
@@ -3597,7 +3704,7 @@ namespace WowRTX30Manager
             }
 
             titlePanel.Children.Add(Txt("WoW Smooth Motion 管理器", P.Ink, 12.5, true));
-            TextBlock verSub = Txt("v6.2 · " + ENCORE_VERSION, P.Muted, 11.5, false);
+            TextBlock verSub = Txt("v6.2.1 · " + ENCORE_VERSION, P.Muted, 11.5, false);
             verSub.Margin = new Thickness(8, 0, 0, 0);
             verSub.VerticalAlignment = VerticalAlignment.Center;
             titlePanel.Children.Add(verSub);
@@ -3838,7 +3945,7 @@ namespace WowRTX30Manager
                 "读取 rtx-encore-logs\\rtx-encore-status.json 中记录的上次游戏 Smooth Motion 激活状态。"));
 
             Border tipDivider = new Border() { BorderBrush = P.Line, BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(0, 7, 0, 0) };
-            _txtRefreshTip = Txt("游戏内建议保持 DirectX 12，前台帧数上限设为显示器刷新率的一半（例如 144Hz 锁 72）。", P.Muted, 11, false);
+            _txtRefreshTip = Txt("游戏内建议保持 DirectX 12；前台帧数上限可按需设为刷新率一半（如 144Hz 锁 72）以对齐刷新率并降功耗，追求低延迟且显卡未满载也可放宽。", P.Muted, 11, false);
             _txtRefreshTip.TextWrapping = TextWrapping.Wrap;
             tipDivider.Child = _txtRefreshTip;
             cardStack.Children.Add(tipDivider);
@@ -4701,34 +4808,20 @@ namespace WowRTX30Manager
 
         private void RemoveIntegratedGxAdapterFromConfigWtf(string wtfPath, string curAdapter)
         {
-            if (string.IsNullOrEmpty(wtfPath) || !File.Exists(wtfPath)) return;
-            try
+            string removedVal;
+            bool unauthorized;
+            string errMsg;
+            if (CompatibilityEngine.RemoveGxAdapterFromConfigWtfFile(wtfPath, out removedVal, out unauthorized, out errMsg))
             {
-                string[] lines = File.ReadAllLines(wtfPath, Encoding.UTF8);
-                List<string> kept = new List<string>();
-                bool removed = false;
-                foreach (string line in lines)
-                {
-                    if (Regex.IsMatch(line, @"^\s*SET\s+GxAdapter\b", RegexOptions.IgnoreCase))
-                    {
-                        removed = true;
-                        continue;
-                    }
-                    kept.Add(line);
-                }
-                if (removed)
-                {
-                    File.WriteAllLines(wtfPath, kept.ToArray(), new UTF8Encoding(false));
-                    AddLog("已移除 Config.wtf 中指向核显的 GxAdapter（" + curAdapter + "），使游戏优先使用高性能显卡。");
-                }
+                AddLog("已移除 Config.wtf 中指向核显的 GxAdapter（" + curAdapter + "），使游戏优先使用高性能显卡。");
             }
-            catch (UnauthorizedAccessException)
+            else if (unauthorized)
             {
                 AddLog("【权限不足】移除 Config.wtf 中核显 GxAdapter 被拒绝，请在游戏内「选项 → 图形 → 图形卡」手动选为 NVIDIA RTX 显卡。");
             }
-            catch (Exception ex)
+            else if (!string.IsNullOrEmpty(errMsg))
             {
-                AddLog("清理 Config.wtf GxAdapter 异常: " + ex.Message);
+                AddLog("清理 Config.wtf GxAdapter 异常: " + errMsg);
             }
         }
 
@@ -4842,6 +4935,41 @@ namespace WowRTX30Manager
                     RemoveIntegratedGxAdapterFromConfigWtf(wtfPath, curAdapter);
                 }
                 AddLog("已为当前客户端绑定 Windows 高性能显卡（GpuPreference=2），请重启游戏生效。");
+                RefreshAllStatus();
+            }
+            else if (actionKind == "reset_gxadapter_auto")
+            {
+                if (string.IsNullOrEmpty(_currentClientDir) || !Directory.Exists(_currentClientDir))
+                {
+                    MessageBox.Show("请先选择有效的魔兽世界客户端目录。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                if (SafeCheckBeforeAction()) return;
+                string wtfPath = Path.Combine(_currentClientDir, @"WTF\Config.wtf");
+                string removedVal;
+                bool unauthorized;
+                string errMsg;
+                if (CompatibilityEngine.RemoveGxAdapterFromConfigWtfFile(wtfPath, out removedVal, out unauthorized, out errMsg))
+                {
+                    AddLog("已将 Config.wtf 图形卡设置重置为「自动检测」（已移除 GxAdapter: " +
+                        (string.IsNullOrEmpty(removedVal) ? "原锁定项" : removedVal) + "），请重启游戏验证。");
+                }
+                else if (unauthorized)
+                {
+                    AddLog("【权限不足】修改 Config.wtf 图形卡设置被拒绝，需要管理员权限。");
+                    PromptAdminRelaunchOnAccessDenied("修改 Config.wtf 图形卡设置");
+                    return;
+                }
+                else if (!string.IsNullOrEmpty(errMsg))
+                {
+                    AddLog("重置 Config.wtf 图形卡异常: " + errMsg);
+                    MessageBox.Show("修改 Config.wtf 失败：\n" + errMsg, "修改失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                else
+                {
+                    AddLog("当前 Config.wtf 未发现手动锁定的 GxAdapter 项（已处于自动检测状态）。");
+                }
                 RefreshAllStatus();
             }
             else if (actionKind == "fix_api")

@@ -1,5 +1,9 @@
 # WoW Smooth Motion 管理器 (`WoW_RTX20-30_帧生成管理.exe`)
 
+[![最新版本](https://img.shields.io/github/v/release/tyujrtuy/wow-smooth-motion-manager?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=1785D1)](https://github.com/tyujrtuy/wow-smooth-motion-manager/releases/latest)
+[![总下载量](https://img.shields.io/github/downloads/tyujrtuy/wow-smooth-motion-manager/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD%E9%87%8F&color=4EBA6F)](https://github.com/tyujrtuy/wow-smooth-motion-manager/releases)
+[![最新版下载](https://img.shields.io/github/downloads/tyujrtuy/wow-smooth-motion-manager/latest/total?label=%E6%9C%80%E6%96%B0%E7%89%88%E4%B8%8B%E8%BD%BD&color=0E7490)](https://github.com/tyujrtuy/wow-smooth-motion-manager/releases/latest)
+
 面向《魔兽世界》64 位客户端的单文件便携式 Windows 桌面工具，基于 **[RTX Encore v2.7.0](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.7.0)** 为 GeForce RTX 30（以及实验性支持的 RTX 20）一键部署并管理 NVIDIA 驱动级 **Smooth Motion 2× 补帧**。
 
 ---

@@ -1389,6 +1389,110 @@ namespace WowRTX30Manager
             catch { }
         }
 
+        public static bool IsNonSmDiagnosticLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            return line.IndexOf("[RUNTIME] ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[LOAD] ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[NR ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[DLSS-PRESET]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[XeSS", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[XEFG", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[UE]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[STARTUP]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("[FLIP-METERING]", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool IsNvPresentFailureLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            if (line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) < 0) return false;
+            if (IsNonSmDiagnosticLine(line)) return false;
+            if (line.IndexOf("version_status=", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+
+            string[] safeLines = new string[] {
+                "NvPresent source:",
+                "NvPresent candidate:",
+                "Verified NvPresent path:",
+                "NvPresent D3D11 backend initialized",
+                "NvPresent D3D12 backend initialized",
+                "NvPresent initializes when",
+                "Vulkan init trace unavailable: NvPresent is not loaded"
+            };
+            foreach (string safe in safeLines)
+            {
+                if (line.IndexOf(safe, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            }
+
+            string[] explicitFailures = new string[] {
+                "NvPresent D3D gate did not activate",
+                "Loaded NvPresent64.dll path unavailable",
+                "NvPresent discovery refused",
+                "NvPresent discovery failed",
+                "NvPresent refused",
+                "NvPresent signature validation failed",
+                "NvPresent verification failed"
+            };
+            foreach (string pat in explicitFailures)
+            {
+                if (line.IndexOf(pat, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+
+            return Regex.IsMatch(line,
+                @"\b(fail(?:ed|ure)?|missing|refused|rejected|not found|invalid|corrupt|unable|unavailable)\b|did not activate|(?:\berror\b(?!\s*=\s*0x?0+\b))",
+                RegexOptions.IgnoreCase);
+        }
+
+        public static bool IsDriverProfileMismatchLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            if (IsNonSmDiagnosticLine(line)) return false;
+            if (line.IndexOf("Matched driver profile", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (line.IndexOf("driver-not-inspected", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (line.IndexOf("driver profile", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return line.IndexOf("not supported", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       line.IndexOf("unsupported", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       line.IndexOf("mismatch", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       line.IndexOf("reject", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       line.IndexOf("unrecognized", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       line.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            return false;
+        }
+
+        public static bool IsHookFailureLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            if (IsNonSmDiagnosticLine(line)) return false;
+            // XeFG 功能的 DXGI 阻塞日志不代表 Smooth Motion 失效
+            if (line.IndexOf("xefg-blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return line.IndexOf("blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("nvapi-hook-failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("nvapi_QueryInterface could not be hooked", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("Move DLSSG-SM86", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   line.IndexOf("system-dxgi-hook-install-failed", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool IsExplicitCudaFailureLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            if (IsNonSmDiagnosticLine(line)) return false;
+            string[] pats = new string[] {
+                "CUDA fatbin rewrite failed",
+                "CUDA dispatch resolver failed",
+                "Refused malformed or unreadable CUDA fatbin",
+                "Refused FP8 or invalid CUDA fatbin",
+                "CUDA load slot is not trusted executable driver code",
+                "CUDA load slot changed during installation"
+            };
+            foreach (string p in pats)
+            {
+                if (line.IndexOf(p, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
         public static EncoreRuntimeSnapshot ParseEncoreRuntimeSnapshot(string clientDir)
         {
             EncoreRuntimeSnapshot snap = new EncoreRuntimeSnapshot();
@@ -1502,29 +1606,16 @@ namespace WowRTX30Manager
                             snap.EncoreMenuArmed = true;
                         }
 
-                        // 跳过模块清点、普通 LoadLibrary 追踪及其他无关子系统日志，彻底避免 version_status=missing-resource / error=0 等正常字样触发误判
-                        bool isNonSmDiagnosticLine =
-                            line.IndexOf("[RUNTIME] ", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[LOAD] ", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[NR ", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[XeSS", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[XEFG", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[UE]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[STARTUP]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            line.IndexOf("[FLIP-METERING]", StringComparison.OrdinalIgnoreCase) >= 0;
+                        // 跳过模块清点、普通 LoadLibrary 追踪及其他无关子系统日志
+                        bool isNonSmDiagnosticLine = IsNonSmDiagnosticLine(line);
+                        if (isNonSmDiagnosticLine) continue;
 
-                        if (!isNonSmDiagnosticLine &&
-                            (line.IndexOf("blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("nvapi-hook-failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("nvapi_QueryInterface could not be hooked", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("Move DLSSG-SM86", StringComparison.OrdinalIgnoreCase) >= 0))
+                        if (IsHookFailureLine(line))
                         {
                             snap.HasHookFailure = true;
                         }
 
-                        Match mCuda = !isNonSmDiagnosticLine
-                            ? Regex.Match(line, @"CUDA status=(-?\d+)", RegexOptions.IgnoreCase)
-                            : Match.Empty;
+                        Match mCuda = Regex.Match(line, @"CUDA status=(-?\d+)", RegexOptions.IgnoreCase);
                         if (mCuda.Success)
                         {
                             if (mCuda.Groups[1].Value == "0")
@@ -1537,40 +1628,31 @@ namespace WowRTX30Manager
                                 snap.HasCudaFailure = true;
                             }
                         }
+                        else if (IsExplicitCudaFailureLine(line))
+                        {
+                            snap.HasCudaFailure = true;
+                        }
 
-                        if (!isNonSmDiagnosticLine &&
-                            line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                            line.IndexOf("version_status=", StringComparison.OrdinalIgnoreCase) < 0 &&
-                            Regex.IsMatch(line, @"\b(fail(?:ed|ure)?|missing|refused|rejected|not found|invalid|corrupt|unable)\b|(?:\berror\b(?!\s*=\s*0\b))", RegexOptions.IgnoreCase))
+                        if (IsNvPresentFailureLine(line))
                         {
                             snap.HasNvPresentFailure = true;
                         }
 
-                        if (!isNonSmDiagnosticLine &&
-                            ((line.IndexOf("driver profile", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                              line.IndexOf("Matched driver profile", StringComparison.OrdinalIgnoreCase) < 0 &&
-                              (line.IndexOf("not supported", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                               line.IndexOf("unsupported", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                               line.IndexOf("mismatch", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                               line.IndexOf("reject", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                               line.IndexOf("unrecognized", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                               line.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0)) ||
-                             line.IndexOf("driver-not-inspected", StringComparison.OrdinalIgnoreCase) >= 0))
+                        if (IsDriverProfileMismatchLine(line))
                         {
                             snap.HasDriverProfileMismatch = true;
                         }
 
                         bool isKey =
-                            !isNonSmDiagnosticLine &&
-                            (line.IndexOf("RTX Encore v", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("[SM startup]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("GPU architecture:", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("[SM86]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("[SM75]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("ENCORE_MENU renderer-imports", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             line.IndexOf("nvapi-hook-failed", StringComparison.OrdinalIgnoreCase) >= 0);
+                            line.IndexOf("RTX Encore v", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[SM startup]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("GPU architecture:", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[SM86]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("[SM75]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("NvPresent", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("ENCORE_MENU renderer-imports", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("blocked-by-dxgi-hook", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("nvapi-hook-failed", StringComparison.OrdinalIgnoreCase) >= 0;
 
                         if (isKey)
                         {
@@ -1808,10 +1890,12 @@ namespace WowRTX30Manager
 
                 if (rt.HasCudaFailure)
                 {
+                    string cudaMsg = rt.CudaKernelFailed > 0
+                        ? string.Format("rtx-encore.log 检测到 Smooth Motion CUDA 内核加载失败（{0} 失败 / {1} 成功），请尝试干净重装推荐版本显卡驱动。",
+                            rt.CudaKernelFailed, rt.CudaKernelOk)
+                        : "rtx-encore.log 检测到 Smooth Motion CUDA 初始化异常（如 fatbin 重写失败或调度解析失败），请尝试干净重装推荐版本显卡驱动。";
                     AddUniqueFinding(raw, isSessionActive ? "warn" : "error", "encore_cuda_failure",
-                        string.Format("rtx-encore.log 检测到 Smooth Motion CUDA 内核加载失败（{0} 失败 / {1} 成功），请尝试干净重装推荐版本显卡驱动。",
-                            rt.CudaKernelFailed, rt.CudaKernelOk),
-                        "", "");
+                        cudaMsg, "", "");
                 }
 
                 if (rt.HasNvPresentFailure)
@@ -1919,6 +2003,12 @@ namespace WowRTX30Manager
                             "上次运行卡在 " + rt.State + "：如刚开启「硬件加速 GPU 调度/计划」请先重启电脑；确认进到角色 3D 画面且游戏内为 DirectX 12 + NVIDIA 独显。",
                             "打开显示卡设置", "open_hags");
                     }
+                }
+                else if (!string.IsNullOrEmpty(rt.State) && !isSessionActive)
+                {
+                    AddUniqueFinding(raw, "warn", "session_state_unknown",
+                        "上次运行返回未识别状态（" + rt.State + "）：补帧可能未正常激活，建议导出诊断包查看 rtx-encore.log 进一步排查。",
+                        "", "");
                 }
             }
 

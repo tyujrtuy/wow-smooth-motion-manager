@@ -56,7 +56,7 @@ RTX Encore 对 Smooth Motion 的底层驱动模块做了精确版本校验，不
 ## 快速使用
 
 1. 前往 **[Releases](https://github.com/tyujrtuy/wow-smooth-motion-manager/releases)** 下载 `WoW_RTX20-30_SmoothMotion_Manager.exe`（本地源码编译默认名 `WoW_RTX20-30_帧生成管理.exe`，二者完全同源）与同附的 `THIRD-PARTY-NOTICES.md`。
-   - `v6.2.2` SHA-256：`DB679450BBE79899A3FEAAD20E1AE5D35C4CF38C02D850D49BBB832F9209B0BD`
+   - `v6.2.2` SHA-256：`1258D08A50E896D588DA35EB0A76A39A9A500D012F72C6AD274621320CDC65E8`
 2. 双击运行工具（无需提前退出战网，但操作前需保证《魔兽世界》游戏进程已关闭）。
 3. 在顶部「客户端」下拉框选择目标版本，或点击「浏览...」选定任意魔兽客户端目录。
 4. 确认「显卡与驱动」显示白名单支持后，点击 **「一键开启补帧」**；首次部署后推荐在游戏内保持 **DirectX 12**，并将**前台帧数上限设为显示器刷新率的一半**（例如 144Hz 锁 72、180Hz 锁 90），为 2× 补帧留出 GPU 余量。
